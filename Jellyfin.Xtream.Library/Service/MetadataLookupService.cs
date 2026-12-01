@@ -46,6 +46,11 @@ public sealed class MetadataLookupService : IMetadataLookupService, IDisposable
     /// </summary>
     internal const int SeriesSearchVersion = 1;
 
+    /// <summary>
+    /// Name of Jellyfin's built-in TMDb metadata provider (TmdbUtils.ProviderName).
+    /// </summary>
+    internal const string TmdbProviderName = "TheMovieDb";
+
     private readonly IProviderManager _providerManager;
     private readonly MetadataCache _cache;
     private readonly ILogger<MetadataLookupService> _logger;
@@ -246,8 +251,16 @@ public sealed class MetadataLookupService : IMetadataLookupService, IDisposable
 
     private async Task<int?> SearchMovieTmdbIdAsync(string title, int? year, int? checkYear, CancellationToken cancellationToken)
     {
+        // Ask TheMovieDb only. Without an item, Jellyfin applies the server-wide Movie metadata
+        // options rather than any library's, so every movie provider enabled there was queried too
+        // (ThePornDB, OMDb, ...); only the TMDb id of the result is used. On one server that was
+        // about 1400 failed requests to another provider in two days of syncs.
         var results = await _providerManager.GetRemoteSearchResults<Movie, MovieInfo>(
-            new RemoteSearchQuery<MovieInfo> { SearchInfo = new MovieInfo { Name = title, Year = year } },
+            new RemoteSearchQuery<MovieInfo>
+            {
+                SearchInfo = new MovieInfo { Name = title, Year = year },
+                SearchProviderName = TmdbProviderName,
+            },
             cancellationToken).ConfigureAwait(false);
 
         var firstResult = FirstResultWithId(results, MetadataProvider.Tmdb, out var parsedId);

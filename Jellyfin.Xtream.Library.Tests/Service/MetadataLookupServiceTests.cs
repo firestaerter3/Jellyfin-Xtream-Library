@@ -229,6 +229,35 @@ public class MetadataLookupServiceTests
     }
 
     [Fact]
+    public async Task LookupMovieTmdbIdAsync_AsksTheMovieDbOnly()
+    {
+        InitPlugin(new PluginConfiguration
+        {
+            EnableMetadataLookup = true,
+            FallbackToYearlessLookup = false,
+            LibraryPath = string.Empty,
+        });
+
+        var mockProvider = new Mock<IProviderManager>();
+        mockProvider
+            .Setup(pm => pm.GetRemoteSearchResults<Movie, MovieInfo>(
+                It.IsAny<RemoteSearchQuery<MovieInfo>>(),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(Array.Empty<RemoteSearchResult>());
+
+        var cache = new MetadataCache(NullLogger<MetadataCache>.Instance);
+        var svc = new MetadataLookupService(mockProvider.Object, cache, NullLogger<MetadataLookupService>.Instance);
+
+        await svc.LookupMovieTmdbIdAsync("The Notebook", 2004, null, null, CancellationToken.None);
+
+        mockProvider.Verify(
+            pm => pm.GetRemoteSearchResults<Movie, MovieInfo>(
+                It.Is<RemoteSearchQuery<MovieInfo>>(q => q.SearchProviderName == "TheMovieDb"),
+                It.IsAny<CancellationToken>()),
+            Times.Once());
+    }
+
+    [Fact]
     public async Task LookupMovieTmdbIdAsync_FallbackDisabled_DoesNotRetry()
     {
         InitPlugin(new PluginConfiguration
