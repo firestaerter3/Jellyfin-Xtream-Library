@@ -82,6 +82,20 @@ curl -s "https://api.github.com/repos/firestaerter3/Jellyfin-Xtream-Library/pull
 When a bot says it hit its review limit, the PR has had no review; say so rather than treating it as
 clean.
 
+### Merging when `main` requires maintainer approval
+
+`main` and the release tags are protected: a PR needs a maintainer's approval, and only the maintainer
+may push a release tag. A session works under the owner's own account, so it cannot approve its own PR;
+the rule can only be met through the owner's bypass.
+
+- Ask the owner once, as a decision card, before using the bypass. After a yes, merge with
+  `gh pr merge <N> --admin --squash` and push the release tag the same way.
+- Never approve through a second account.
+- Never use `--admin` with a red check or an open `[P1]` review finding.
+- Ask a choice once, as a card; do not ask the owner to type a letter.
+
+Why: on 2026-12-01 a session stopped at this protection and asked about it twice in plain text.
+
 ### 1. Update Version
 Edit `Jellyfin.Xtream.Library/Jellyfin.Xtream.Library.csproj`:
 ```xml
