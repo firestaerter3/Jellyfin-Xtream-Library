@@ -18,7 +18,7 @@ using System;
 namespace Jellyfin.Xtream.Library.Service;
 
 /// <summary>
-/// Works out which stream a movie STRM file belongs to. Stream ids are only unique within one
+/// Works out which stream a movie STRM file belongs to, and which provider wrote an episode STRM file. Stream ids are only unique within one
 /// provider, so when several providers write into the same library path the id alone would make
 /// provider A's stream 100 look like provider B's stream 100.
 /// </summary>
@@ -90,5 +90,38 @@ internal readonly record struct StrmOwnerResolver(string BaseUrl, bool ScopeToPr
         }
 
         return url.AsSpan(prefix.Length, accountEnd - prefix.Length).Equals(Username, StringComparison.Ordinal) ? id : OtherProvider;
+    }
+
+    /// <summary>
+    /// Gets whether an episode STRM URL was written by this provider: its host and, when set, its
+    /// account. Episode ids are not compared, so this says nothing about which episode it is.
+    /// </summary>
+    /// <param name="url">URL read from a STRM file, may be null.</param>
+    /// <returns>True for a <c>/series/</c> URL of this provider's host and account.</returns>
+    internal bool WroteEpisodeUrl(string? url)
+    {
+        if (string.IsNullOrEmpty(url))
+        {
+            return false;
+        }
+
+        // Same two forms of the base URL as for movies above.
+        string prefix = BaseUrl.TrimEnd('/') + "/series/";
+        if (!url.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+        {
+            prefix = BaseUrl + "/series/";
+            if (!url.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+        }
+
+        if (string.IsNullOrEmpty(Username))
+        {
+            return true;
+        }
+
+        int accountEnd = url.IndexOf('/', prefix.Length);
+        return accountEnd < 0 || url.AsSpan(prefix.Length, accountEnd - prefix.Length).Equals(Username, StringComparison.Ordinal);
     }
 }
