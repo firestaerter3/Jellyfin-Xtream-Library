@@ -89,6 +89,9 @@ public class EpisodeNumberSetTests
             File.WriteAllText(Path.Combine(season, "Show.strm"), "x");
             EpisodeNumberSet.FolderHasEvery(root, "1:1-4").Should().BeTrue();
             EpisodeNumberSet.FolderHasEvery(root, "1:1-5").Should().BeFalse();
+
+            // It cannot stand in for an episode of another season.
+            EpisodeNumberSet.FolderHasEvery(root, "1:1-3;2:1").Should().BeFalse();
         }
         finally
         {

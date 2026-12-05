@@ -156,9 +156,9 @@ public static partial class EpisodeNumberSet
     /// <returns>Keys as built by <see cref="Key"/>.</returns>
     public static HashSet<string> Present(IEnumerable<string> files) => Collect(files, out _);
 
-    private static HashSet<string> Collect(IEnumerable<string> files, out int withoutNumber)
+    private static HashSet<string> Collect(IEnumerable<string> files, out Dictionary<string, int> withoutNumber)
     {
-        withoutNumber = 0;
+        withoutNumber = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         var present = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var file in files)
         {
@@ -176,7 +176,7 @@ public static partial class EpisodeNumberSet
 
             if (!found)
             {
-                withoutNumber++;
+                withoutNumber[folder] = withoutNumber.GetValueOrDefault(folder) + 1;
             }
         }
 
@@ -211,7 +211,7 @@ public static partial class EpisodeNumberSet
         }
 
         HashSet<string> present;
-        int withoutNumber;
+        Dictionary<string, int> withoutNumber;
         try
         {
             var files = listing != null
@@ -224,24 +224,22 @@ public static partial class EpisodeNumberSet
             return false;
         }
 
-        int missing = 0;
+        // A removal pattern can take the SxxEyy part out of some names. Each such file may be one of
+        // the missing episodes of its own season folder, and saying "incomplete" for it would fetch
+        // the series on every sync, so those are left to the count. A stale file still carries its
+        // own number, and a file in another season folder cannot be this season's episode
+        // (CodeRabbit on #213), so neither can cover for a missing one.
         foreach (var (season, episodes) in numbers)
         {
             string seasonFolder = Path.Combine(seriesFolderPath, $"Season {season}");
-            foreach (var episode in episodes)
+            int missing = episodes.Count(episode => !present.Contains(Key(seasonFolder, season, episode)));
+            if (missing > withoutNumber.GetValueOrDefault(seasonFolder))
             {
-                if (!present.Contains(Key(seasonFolder, season, episode)))
-                {
-                    missing++;
-                }
+                return false;
             }
         }
 
-        // A removal pattern can take the SxxEyy part out of some names. Each such file may be one of
-        // the missing episodes, and saying "incomplete" for it would fetch the series on every sync,
-        // so those are left to the count. A stale file still carries its own number, so it cannot
-        // cover for a missing episode this way.
-        return missing <= withoutNumber;
+        return true;
     }
 
     [GeneratedRegex(@"S(\d{2,})E(\d{2,})(?!\d)", RegexOptions.CultureInvariant)]
