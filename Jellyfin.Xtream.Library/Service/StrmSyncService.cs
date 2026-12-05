@@ -2971,7 +2971,7 @@ public partial class StrmSyncService
                             int? year = ExtractYear(s.Series.Name);
                             string baseName = year.HasValue ? $"{seriesName} ({year})" : seriesName;
 
-                            if (HasCompleteExistingSeriesFolders(seriesPath, baseName, s.CategoryIds, folderMappings, seriesFolderLookup, prev.EpisodeCount, prev.EpisodeNumbers))
+                            if (HasCompleteExistingSeriesFolders(seriesPath, baseName, s.CategoryIds, folderMappings, seriesFolderLookup, prev.EpisodeCount, prev.EpisodeNumbers, directoryCache))
                             {
                                 unchangedSeries.Add(s);
                                 return false; // Unchanged and locally complete
@@ -3085,7 +3085,7 @@ public partial class StrmSyncService
                         string basePath = string.IsNullOrEmpty(folder) ? seriesPath : Path.Combine(seriesPath, folder);
                         var key = basePath + "|" + sBase;
                         if (!seriesFolderLookup.TryGetValue(key, out var m) || m.Count < hintEntry.EpisodeCount ||
-                            !EpisodeNumberSet.FolderHasEvery(m.Path, hintEntry.EpisodeNumbers))
+                            !EpisodeNumberSet.FolderHasEvery(m.Path, hintEntry.EpisodeNumbers, directoryCache))
                         {
                             return true; // Would not be smart-skipped
                         }
@@ -3195,7 +3195,7 @@ public partial class StrmSyncService
                             var lookupKey = seriesBasePath + "|" + baseName;
                             if (seriesFolderLookup.TryGetValue(lookupKey, out var match) &&
                                 match.Count >= hintEntry.EpisodeCount &&
-                                EpisodeNumberSet.FolderHasEvery(match.Path, hintEntry.EpisodeNumbers))
+                                EpisodeNumberSet.FolderHasEvery(match.Path, hintEntry.EpisodeNumbers, directoryCache))
                             {
                                 foundMatch = true;
                                 preSkipEpisodes += match.Count;
@@ -3211,7 +3211,7 @@ public partial class StrmSyncService
                                 // Add existing files to synced set (for orphan protection)
                                 try
                                 {
-                                    foreach (var strm in Directory.GetFiles(match.Path, "*.strm", SearchOption.AllDirectories))
+                                    foreach (var strm in directoryCache.GetOrAdd(match.Path, path => Directory.GetFiles(path, "*.strm", SearchOption.AllDirectories)))
                                     {
                                         syncedFiles.TryAdd(strm, 0);
                                     }
@@ -3916,7 +3916,8 @@ public partial class StrmSyncService
         Dictionary<int, List<string>> folderMappings,
         Dictionary<string, (string Path, int Count)> seriesFolderLookup,
         int expectedEpisodeCount,
-        string? expectedEpisodeNumbers = null)
+        string? expectedEpisodeNumbers = null,
+        ConcurrentDictionary<string, string[]>? listing = null)
     {
         if (expectedEpisodeCount <= 0)
         {
@@ -3931,7 +3932,7 @@ public partial class StrmSyncService
             var lookupKey = seriesBasePath + "|" + baseName;
             if (!seriesFolderLookup.TryGetValue(lookupKey, out var match) ||
                 match.Count < expectedEpisodeCount ||
-                !EpisodeNumberSet.FolderHasEvery(match.Path, expectedEpisodeNumbers))
+                !EpisodeNumberSet.FolderHasEvery(match.Path, expectedEpisodeNumbers, listing))
             {
                 return false;
             }

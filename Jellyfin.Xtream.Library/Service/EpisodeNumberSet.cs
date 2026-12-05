@@ -14,6 +14,7 @@
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
@@ -129,7 +130,7 @@ public static partial class EpisodeNumberSet
 
                 if (!int.TryParse(run.AsSpan(0, dash), NumberStyles.Integer, CultureInfo.InvariantCulture, out int from) ||
                     !int.TryParse(run.AsSpan(dash + 1), NumberStyles.Integer, CultureInfo.InvariantCulture, out int to) ||
-                    to < from || to - from > 100_000)
+                    to < from || (long)to - from > 100_000)
                 {
                     return null;
                 }
@@ -199,8 +200,10 @@ public static partial class EpisodeNumberSet
     /// </summary>
     /// <param name="seriesFolderPath">The series folder.</param>
     /// <param name="encoded">The recorded numbers, from <see cref="Encode"/>.</param>
+    /// <param name="listing">Optional cache of folder listings, so the skip checks of one sync read a
+    /// series folder once.</param>
     /// <returns>False when a recorded number has no file or the folder cannot be read.</returns>
-    public static bool FolderHasEvery(string seriesFolderPath, string? encoded)
+    public static bool FolderHasEvery(string seriesFolderPath, string? encoded, ConcurrentDictionary<string, string[]>? listing = null)
     {
         if (encoded == null || Decode(encoded) is not { } numbers)
         {
@@ -211,7 +214,10 @@ public static partial class EpisodeNumberSet
         int withoutNumber;
         try
         {
-            present = Collect(Directory.GetFiles(seriesFolderPath, "*.strm", SearchOption.AllDirectories), out withoutNumber);
+            var files = listing != null
+                ? listing.GetOrAdd(seriesFolderPath, path => Directory.GetFiles(path, "*.strm", SearchOption.AllDirectories))
+                : Directory.GetFiles(seriesFolderPath, "*.strm", SearchOption.AllDirectories);
+            present = Collect(files, out withoutNumber);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
