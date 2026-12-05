@@ -43,6 +43,7 @@ public class StrmNameCollisionTests : IDisposable
     private bool _metadataLookup;
     private Action<ProviderConfig>? _configure;
     private StrmSyncService? _lastService;
+    private DateTime? _seriesLastModified;
 
     private sealed class ListLogger(List<string> sink) : Microsoft.Extensions.Logging.ILogger<StrmSyncService>
     {
@@ -1387,6 +1388,30 @@ public class StrmNameCollisionTests : IDisposable
         second.EpisodeNameCollisions.Should().Be(0);
     }
 
+    // CodeRabbit on #213: the incremental check runs before any fetch, so a count alone let the
+    // stale E02 file stand in for a deleted E03 as long as last_modified stayed the same. The
+    // snapshot now records the listed numbers and the check looks for each one.
+    [Fact]
+    public async Task DuplicateEpisodeNumbers_IncrementalSyncRestoresADeletedEpisodeWhenAStaleFileIsLeft()
+    {
+        _seriesLastModified = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        await RunSeriesSyncAsync(useShippedDefaults: true, DuplicatedSeason()).ConfigureAwait(true);
+
+        var changed = DuplicatedSeason().Select(e => e.EpisodeNum == 2
+            ? new Episode { EpisodeId = e.EpisodeId + 1000, EpisodeNum = 3, Season = 1, Title = "Third", ContainerExtension = "mkv" }
+            : e).ToArray();
+        _seriesLastModified = _seriesLastModified.Value.AddDays(1);
+        await RunSeriesSyncAsync(useShippedDefaults: true, changed).ConfigureAwait(true);
+
+        var third = Directory.GetFiles(Path.Combine(_libraryPath, "Series"), "*S01E03*.strm", SearchOption.AllDirectories).Should().ContainSingle().Subject;
+        File.Delete(third);
+
+        var last = await RunSeriesSyncAsync(useShippedDefaults: true, changed).ConfigureAwait(true);
+
+        last.EpisodesCreated.Should().Be(1);
+        File.Exists(third).Should().BeTrue();
+    }
+
     // Two numbers, each listed twice with the same title, as in the #208 report.
     private static Episode[] DuplicatedSeason() =>
     [
@@ -1404,7 +1429,7 @@ public class StrmNameCollisionTests : IDisposable
         _client.Setup(c => c.GetSeriesCategoryAsync(It.IsAny<ConnectionInfo>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new List<Category> { new() { CategoryId = 1, CategoryName = "Shows" } });
         _client.Setup(c => c.GetSeriesByCategoryAsync(It.IsAny<ConnectionInfo>(), 1, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new List<Series> { new() { SeriesId = 7, Name = "Collide Show (2024)" } });
+            .ReturnsAsync(new List<Series> { new() { SeriesId = 7, Name = "Collide Show (2024)", LastModified = _seriesLastModified } });
         _client.Setup(c => c.GetSeriesStreamsBySeriesAsync(It.IsAny<ConnectionInfo>(), 7, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new SeriesStreamInfo
             {
