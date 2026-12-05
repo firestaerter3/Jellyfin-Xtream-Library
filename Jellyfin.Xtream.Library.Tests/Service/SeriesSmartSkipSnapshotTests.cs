@@ -109,7 +109,7 @@ public class SeriesSmartSkipSnapshotTests : IDisposable
         var info = new ConcurrentDictionary<int, SeriesStreamInfo>();
         info[7] = new SeriesStreamInfo { Episodes = null };
 
-        StrmSyncService.EffectiveEpisodeCount(info, Previous(2, Modified), Listed(Modified)).Should().Be(0);
+        StrmSyncService.EffectiveEpisodeCount(info, Previous(2, Modified), Listed(Modified), new ProviderConfig()).Should().Be(0);
     }
 
     [Fact]
@@ -118,16 +118,38 @@ public class SeriesSmartSkipSnapshotTests : IDisposable
         var info = new ConcurrentDictionary<int, SeriesStreamInfo>();
         info[7] = new SeriesStreamInfo
         {
-            Episodes = new Dictionary<int, ICollection<Episode>> { [1] = new List<Episode> { new(), new(), new() } },
+            Episodes = new Dictionary<int, ICollection<Episode>> { [1] = new List<Episode> { new() { EpisodeNum = 1 }, new() { EpisodeNum = 2 }, new() { EpisodeNum = 3 } } },
         };
 
-        StrmSyncService.EffectiveEpisodeCount(info, Previous(2, Modified), Listed(Modified)).Should().Be(3);
+        StrmSyncService.EffectiveEpisodeCount(info, Previous(2, Modified), Listed(Modified), new ProviderConfig()).Should().Be(3);
+    }
+
+    // GitHub #208: an episode listed twice under two stream ids gets one file, so it counts once.
+    [Fact]
+    public void EffectiveEpisodeCount_CountsAnEpisodeListedTwiceOnce()
+    {
+        var info = new ConcurrentDictionary<int, SeriesStreamInfo>();
+        info[7] = new SeriesStreamInfo
+        {
+            Episodes = new Dictionary<int, ICollection<Episode>>
+            {
+                [1] = new List<Episode>
+                {
+                    new() { EpisodeId = 1, EpisodeNum = 1, Title = "Pilot" },
+                    new() { EpisodeId = 2, EpisodeNum = 1, Title = "Pilot" },
+                    new() { EpisodeId = 3, EpisodeNum = 2, Title = "Second" },
+                },
+                [2] = new List<Episode> { new() { EpisodeId = 4, EpisodeNum = 1, Title = "Pilot" } },
+            },
+        };
+
+        StrmSyncService.EffectiveEpisodeCount(info, Previous(2, Modified), Listed(Modified), new ProviderConfig()).Should().Be(3);
     }
 
     [Fact]
     public void EffectiveEpisodeCount_NotFetched_CarriesTheCountForward()
     {
-        StrmSyncService.EffectiveEpisodeCount(new ConcurrentDictionary<int, SeriesStreamInfo>(), Previous(2, Modified), Listed(Modified))
+        StrmSyncService.EffectiveEpisodeCount(new ConcurrentDictionary<int, SeriesStreamInfo>(), Previous(2, Modified), Listed(Modified), new ProviderConfig())
             .Should().Be(2);
     }
 
@@ -135,14 +157,14 @@ public class SeriesSmartSkipSnapshotTests : IDisposable
     public void EffectiveEpisodeCount_NotFetchedButChanged_IsUnknown()
     {
         // A changed series has to be read again, so its old count must not survive.
-        StrmSyncService.EffectiveEpisodeCount(new ConcurrentDictionary<int, SeriesStreamInfo>(), Previous(2, Modified), Listed(Modified.AddHours(1)))
+        StrmSyncService.EffectiveEpisodeCount(new ConcurrentDictionary<int, SeriesStreamInfo>(), Previous(2, Modified), Listed(Modified.AddHours(1)), new ProviderConfig())
             .Should().Be(0);
     }
 
     [Fact]
     public void EffectiveEpisodeCount_NoPreviousSnapshot_IsUnknown()
     {
-        StrmSyncService.EffectiveEpisodeCount(new ConcurrentDictionary<int, SeriesStreamInfo>(), null, Listed(Modified))
+        StrmSyncService.EffectiveEpisodeCount(new ConcurrentDictionary<int, SeriesStreamInfo>(), null, Listed(Modified), new ProviderConfig())
             .Should().Be(0);
     }
 
