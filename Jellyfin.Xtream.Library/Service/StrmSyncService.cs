@@ -3391,6 +3391,17 @@ public partial class StrmSyncService
                                 break;
                             }
 
+                            // The count alone lets a file of an episode the provider no longer lists
+                            // stand in for one it now does: a duplicated season that goes from E01/E02
+                            // to E01/E03 still counts two (CodeRabbit on #213). Every listed episode
+                            // number needs a file in its season folder. The title is left out, so a
+                            // retitled episode keeps its file as before.
+                            if (!HasFileForEveryEpisode(seriesFolderPath, seriesInfo, existingStrms))
+                            {
+                                anyNeedsSync = true;
+                                break;
+                            }
+
                             // Add existing files to synced set (for orphan protection)
                             foreach (var strm in existingStrms)
                             {
@@ -3789,6 +3800,52 @@ public partial class StrmSyncService
 
         return names.Count;
     }
+
+    /// <summary>
+    /// Whether every episode number the provider lists has a STRM file in its season folder. Files
+    /// are matched on their season folder and the "SxxEyy" part of the name only, so a retitled
+    /// episode still counts as present.
+    /// </summary>
+    /// <param name="seriesFolderPath">The series folder.</param>
+    /// <param name="info">The series info from the provider.</param>
+    /// <param name="existingStrms">Every STRM file under the series folder.</param>
+    /// <returns>True when no listed episode number is missing a file.</returns>
+    internal static bool HasFileForEveryEpisode(string seriesFolderPath, SeriesStreamInfo info, IEnumerable<string> existingStrms)
+    {
+        if (info.Episodes == null)
+        {
+            return true;
+        }
+
+        var present = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var strm in existingStrms)
+        {
+            var match = EpisodeNumberPattern().Match(Path.GetFileName(strm));
+            if (match.Success)
+            {
+                present.Add(Path.GetDirectoryName(strm) + "|" + match.Value);
+            }
+        }
+
+        foreach (var (seasonNumber, episodes) in info.Episodes)
+        {
+            string seasonFolder = Path.Combine(seriesFolderPath, $"Season {seasonNumber}");
+            string seasonStr = seasonNumber.ToString("D2", System.Globalization.CultureInfo.InvariantCulture);
+            foreach (var episode in episodes)
+            {
+                string token = $" - S{seasonStr}E{episode.EpisodeNum.ToString("D2", System.Globalization.CultureInfo.InvariantCulture)}";
+                if (!present.Contains(seasonFolder + "|" + token))
+                {
+                    return false;
+                }
+            }
+        }
+
+        return true;
+    }
+
+    [GeneratedRegex(@" - S\d{2,}E\d{2,}(?=[ .])", RegexOptions.CultureInvariant)]
+    private static partial Regex EpisodeNumberPattern();
 
     internal static string BuildEpisodeFileName(string seriesName, int seasonNumber, Episode episode, string? customRemoveTerms = null, string? regexRemovalPatterns = null)
     {

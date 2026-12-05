@@ -1334,6 +1334,39 @@ public class StrmNameCollisionTests : IDisposable
         Directory.GetFiles(Path.Combine(_libraryPath, "Series"), "*.strm", SearchOption.AllDirectories).Should().HaveCount(2);
     }
 
+    // CodeRabbit on #213: once duplicates count once, a duplicated season that goes from E01/E02
+    // to E01/E03 still counts two files, and the old E02 file must not stand in for the new E03.
+    [Fact]
+    public async Task DuplicateEpisodeNumbers_SmartSkipStillWritesANewNumberWhenTheCountStaysTheSame()
+    {
+        _configure = p => p.EnableIncrementalSync = false;
+        await RunSeriesSyncAsync(useShippedDefaults: true, DuplicatedSeason()).ConfigureAwait(true);
+
+        var changed = DuplicatedSeason().Select(e => e.EpisodeNum == 2
+            ? new Episode { EpisodeId = e.EpisodeId + 1000, EpisodeNum = 3, Season = 1, Title = "Third", ContainerExtension = "mkv" }
+            : e).ToArray();
+        var second = await RunSeriesSyncAsync(useShippedDefaults: true, changed).ConfigureAwait(true);
+
+        second.EpisodesCreated.Should().Be(1);
+        Directory.GetFiles(Path.Combine(_libraryPath, "Series"), "*S01E03*.strm", SearchOption.AllDirectories).Should().HaveCount(1);
+    }
+
+    [Fact]
+    public async Task SmartSkip_ARetitledEpisodeKeepsItsFile()
+    {
+        _configure = p => p.EnableIncrementalSync = false;
+        await RunSeriesSyncAsync(
+            useShippedDefaults: true,
+            new Episode { EpisodeId = 11, EpisodeNum = 1, Season = 1, Title = "Episode 1", ContainerExtension = "mkv" }).ConfigureAwait(true);
+
+        var second = await RunSeriesSyncAsync(
+            useShippedDefaults: true,
+            new Episode { EpisodeId = 11, EpisodeNum = 1, Season = 1, Title = "The Real Title", ContainerExtension = "mkv" }).ConfigureAwait(true);
+
+        second.EpisodesCreated.Should().Be(0);
+        Directory.GetFiles(Path.Combine(_libraryPath, "Series"), "*.strm", SearchOption.AllDirectories).Should().HaveCount(1);
+    }
+
     // Two numbers, each listed twice with the same title, as in the #208 report.
     private static Episode[] DuplicatedSeason() =>
     [
