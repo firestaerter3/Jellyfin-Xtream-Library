@@ -2979,7 +2979,7 @@ public partial class StrmSyncService
                             int? year = ExtractYear(s.Series.Name);
                             string baseName = year.HasValue ? $"{seriesName} ({year})" : seriesName;
 
-                            if (HasCompleteExistingSeriesFolders(seriesPath, baseName, s.CategoryIds, folderMappings, seriesFolderLookup, prev.EpisodeCount))
+                            if (HasCompleteExistingSeriesFolders(seriesPath, baseName, s.CategoryIds, folderMappings, seriesFolderLookup, prev.EpisodeCount, prev.EpisodeNumbers, directoryCache))
                             {
                                 unchangedSeries.Add(s);
                                 return false; // Unchanged and locally complete
@@ -3092,7 +3092,8 @@ public partial class StrmSyncService
                     {
                         string basePath = string.IsNullOrEmpty(folder) ? seriesPath : Path.Combine(seriesPath, folder);
                         var key = basePath + "|" + sBase;
-                        if (!seriesFolderLookup.TryGetValue(key, out var m) || m.Count < hintEntry.EpisodeCount)
+                        if (!seriesFolderLookup.TryGetValue(key, out var m) || m.Count < hintEntry.EpisodeCount ||
+                            !EpisodeNumberSet.FolderHasEvery(m.Path, hintEntry.EpisodeNumbers, directoryCache))
                         {
                             return true; // Would not be smart-skipped
                         }
@@ -3201,7 +3202,8 @@ public partial class StrmSyncService
                             bool foundMatch = false;
                             var lookupKey = seriesBasePath + "|" + baseName;
                             if (seriesFolderLookup.TryGetValue(lookupKey, out var match) &&
-                                match.Count >= hintEntry.EpisodeCount)
+                                match.Count >= hintEntry.EpisodeCount &&
+                                EpisodeNumberSet.FolderHasEvery(match.Path, hintEntry.EpisodeNumbers, directoryCache))
                             {
                                 foundMatch = true;
                                 preSkipEpisodes += match.Count;
@@ -3217,7 +3219,7 @@ public partial class StrmSyncService
                                 // Add existing files to synced set (for orphan protection)
                                 try
                                 {
-                                    foreach (var strm in Directory.GetFiles(match.Path, "*.strm", SearchOption.AllDirectories))
+                                    foreach (var strm in directoryCache.GetOrAdd(match.Path, path => Directory.GetFiles(path, "*.strm", SearchOption.AllDirectories)))
                                     {
                                         syncedFiles.TryAdd(strm, 0);
                                     }
@@ -3392,8 +3394,19 @@ public partial class StrmSyncService
                             }
 
                             // Check if provider has more episodes than we have locally
-                            int providerEpisodeCount = seriesInfo.Episodes.Values.Sum(seasonEps => seasonEps.Count);
+                            int providerEpisodeCount = CountEpisodeFiles(seriesName, seriesInfo, provider);
                             if (existingStrms.Length < providerEpisodeCount)
+                            {
+                                anyNeedsSync = true;
+                                break;
+                            }
+
+                            // The count alone lets a file of an episode the provider no longer lists
+                            // stand in for one it now does: a duplicated season that goes from E01/E02
+                            // to E01/E03 still counts two (CodeRabbit on #213). Every listed episode
+                            // number needs a file in its season folder. The title is left out, so a
+                            // retitled episode keeps its file as before.
+                            if (!HasFileForEveryEpisode(seriesFolderPath, seriesName, seriesInfo, provider, existingStrms))
                             {
                                 anyNeedsSync = true;
                                 break;
@@ -3768,6 +3781,74 @@ public partial class StrmSyncService
         CurrentProgress.SeriesPhase = string.Empty;
     }
 
+    /// <summary>
+    /// The number of episode files a sync can write for a series: one per distinct file name in each
+    /// season. A provider that lists an episode twice under two stream ids (GitHub #208) gets one
+    /// file for it, because the collision guard refuses the second. Counting the raw entries instead
+    /// made such a series look incomplete on every run, so it was fetched and rewritten each time.
+    /// </summary>
+    /// <param name="seriesName">The sanitized series name, as passed to <see cref="BuildEpisodeFileName"/>.</param>
+    /// <param name="info">The series info from the provider.</param>
+    /// <param name="provider">The provider, for its title and file name removal settings.</param>
+    /// <returns>The number of distinct episode files.</returns>
+    internal static int CountEpisodeFiles(string seriesName, SeriesStreamInfo info, ProviderConfig provider)
+    {
+        if (info.Episodes == null)
+        {
+            return 0;
+        }
+
+        var names = new HashSet<string>(PathClaimComparer);
+        foreach (var (seasonNumber, episodes) in info.Episodes)
+        {
+            foreach (var episode in episodes)
+            {
+                names.Add(seasonNumber.ToString(System.Globalization.CultureInfo.InvariantCulture) + "/" +
+                    BuildEpisodeFileName(seriesName, seasonNumber, episode, provider.CustomTitleRemoveTerms, provider.RegexRemovalPatterns));
+            }
+        }
+
+        return names.Count;
+    }
+
+    /// <summary>
+    /// Whether every episode number the provider lists has a STRM file in its season folder. An
+    /// episode is present when a file in its season folder carries its "SxxEyy" part, which keeps a
+    /// retitled episode's file as before, or when the file name a sync would write exists, for names
+    /// a removal pattern changed beyond that (CodeRabbit on #213).
+    /// </summary>
+    /// <param name="seriesFolderPath">The series folder.</param>
+    /// <param name="seriesName">The sanitized series name, as passed to <see cref="BuildEpisodeFileName"/>.</param>
+    /// <param name="info">The series info from the provider.</param>
+    /// <param name="provider">The provider, for its title and file name removal settings.</param>
+    /// <param name="existingStrms">Every STRM file under the series folder.</param>
+    /// <returns>True when no listed episode number is missing a file.</returns>
+    internal static bool HasFileForEveryEpisode(string seriesFolderPath, string seriesName, SeriesStreamInfo info, ProviderConfig provider, IEnumerable<string> existingStrms)
+    {
+        if (info.Episodes == null)
+        {
+            return true;
+        }
+
+        var files = new HashSet<string>(existingStrms, PathClaimComparer);
+        var present = EpisodeNumberSet.Present(files);
+
+        foreach (var (seasonNumber, episodes) in info.Episodes)
+        {
+            string seasonFolder = Path.Combine(seriesFolderPath, $"Season {seasonNumber}");
+            foreach (var episode in episodes)
+            {
+                if (!present.Contains(EpisodeNumberSet.Key(seasonFolder, seasonNumber, episode.EpisodeNum))
+                    && !files.Contains(Path.Combine(seasonFolder, BuildEpisodeFileName(seriesName, seasonNumber, episode, provider.CustomTitleRemoveTerms, provider.RegexRemovalPatterns))))
+                {
+                    return false;
+                }
+            }
+        }
+
+        return true;
+    }
+
     internal static string BuildEpisodeFileName(string seriesName, int seasonNumber, Episode episode, string? customRemoveTerms = null, string? regexRemovalPatterns = null)
     {
         string episodeTitle = SanitizeFileName(episode.Title, customRemoveTerms);
@@ -3842,7 +3923,9 @@ public partial class StrmSyncService
         IEnumerable<int> categoryIds,
         Dictionary<int, List<string>> folderMappings,
         Dictionary<string, (string Path, int Count)> seriesFolderLookup,
-        int expectedEpisodeCount)
+        int expectedEpisodeCount,
+        string? expectedEpisodeNumbers = null,
+        ConcurrentDictionary<string, string[]>? listing = null)
     {
         if (expectedEpisodeCount <= 0)
         {
@@ -3856,7 +3939,8 @@ public partial class StrmSyncService
                 : Path.Combine(seriesPath, targetFolder);
             var lookupKey = seriesBasePath + "|" + baseName;
             if (!seriesFolderLookup.TryGetValue(lookupKey, out var match) ||
-                match.Count < expectedEpisodeCount)
+                match.Count < expectedEpisodeCount ||
+                !EpisodeNumberSet.FolderHasEvery(match.Path, expectedEpisodeNumbers, listing))
             {
                 return false;
             }
@@ -5248,6 +5332,35 @@ public partial class StrmSyncService
     }
 
     /// <summary>
+    /// Episode numbers to record for a series in the new snapshot, under the same rule as
+    /// <see cref="EffectiveEpisodeCount"/>: fetched this run wins, a skipped series keeps the earlier
+    /// record while its last_modified is unchanged, and anything else records nothing.
+    /// </summary>
+    /// <param name="seriesInfo">Series info fetched during this run.</param>
+    /// <param name="previousSnapshot">Snapshot from the previous run, may be null.</param>
+    /// <param name="series">Series to look up.</param>
+    /// <returns>The encoded numbers, or null when they are not known.</returns>
+    internal static string? EffectiveEpisodeNumbers(
+        ConcurrentDictionary<int, SeriesStreamInfo> seriesInfo,
+        ContentSnapshot? previousSnapshot,
+        Series series)
+    {
+        if (seriesInfo.TryGetValue(series.SeriesId, out var info))
+        {
+            return EpisodeNumberSet.Encode(info);
+        }
+
+        if (previousSnapshot != null &&
+            previousSnapshot.Series.TryGetValue(series.SeriesId, out var earlier) &&
+            Math.Abs((series.LastModified.GetValueOrDefault() - earlier.LastModified).TotalSeconds) < 1)
+        {
+            return earlier.EpisodeNumbers;
+        }
+
+        return null;
+    }
+
+    /// <summary>
     /// Episode count to record for a series in the new snapshot. A series smart-skipped this run
     /// has no fetched info, so it keeps the previous count while its last_modified is unchanged.
     /// Recording 0 instead makes the next sync fetch every skipped series again. A series that was
@@ -5256,15 +5369,17 @@ public partial class StrmSyncService
     /// <param name="seriesInfo">Series info fetched during this run.</param>
     /// <param name="previousSnapshot">Snapshot from the previous run, may be null.</param>
     /// <param name="series">Series to look up.</param>
-    /// <returns>The episode count, or 0 when it is not known.</returns>
+    /// <param name="provider">The provider, whose file name settings decide which episodes share a file.</param>
+    /// <returns>The number of episode files, or 0 when it is not known.</returns>
     internal static int EffectiveEpisodeCount(
         ConcurrentDictionary<int, SeriesStreamInfo> seriesInfo,
         ContentSnapshot? previousSnapshot,
-        Series series)
+        Series series,
+        ProviderConfig provider)
     {
         if (seriesInfo.TryGetValue(series.SeriesId, out var info))
         {
-            return info.Episodes?.Values.Sum(eps => eps.Count) ?? 0;
+            return CountEpisodeFiles(SanitizeFileName(series.Name, provider.CustomTitleRemoveTerms), info, provider);
         }
 
         if (previousSnapshot != null &&
@@ -6100,7 +6215,8 @@ public partial class StrmSyncService
             {
                 if (processedSeriesIds.Add(series.SeriesId) && !failedSeriesIds.Contains(series.SeriesId))
                 {
-                    var episodeCount = EffectiveEpisodeCount(seriesInfoDict, carryForwardFrom, series);
+                    var episodeCount = EffectiveEpisodeCount(seriesInfoDict, carryForwardFrom, series, provider);
+                    var episodeNumbers = EffectiveEpisodeNumbers(seriesInfoDict, carryForwardFrom, series);
                     var seriesIdentity = EffectiveSeriesIdentity(seriesIdentities, carryForwardFrom, series.SeriesId);
                     snapshot.Series[series.SeriesId] = new SeriesSnapshot
                     {
@@ -6109,6 +6225,7 @@ public partial class StrmSyncService
                         Cover = series.Cover,
                         CategoryId = series.CategoryId ?? 0,
                         EpisodeCount = episodeCount,
+                        EpisodeNumbers = episodeNumbers,
                         LastModified = series.LastModified.GetValueOrDefault(),
                         Checksum = SnapshotService.CalculateChecksum(series, episodeCount),
 

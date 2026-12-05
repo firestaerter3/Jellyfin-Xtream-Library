@@ -43,6 +43,7 @@ public class StrmNameCollisionTests : IDisposable
     private bool _metadataLookup;
     private Action<ProviderConfig>? _configure;
     private StrmSyncService? _lastService;
+    private DateTime? _seriesLastModified;
 
     private sealed class ListLogger(List<string> sink) : Microsoft.Extensions.Logging.ILogger<StrmSyncService>
     {
@@ -1288,12 +1289,147 @@ public class StrmNameCollisionTests : IDisposable
             .Should().HaveCount(2);
     }
 
-    private async Task<SyncResult> RunSeriesSyncAsync(params Episode[] episodes)
+    // GitHub #208: a provider listed each episode of a season twice under different stream ids.
+    // Only one file per number can be written, but the completeness checks compared the files on
+    // disk with the raw number of listed entries, so the series looked incomplete on every run and
+    // was fetched and rewritten each time. The count has to be the number of files a sync can write.
+    [Fact]
+    public async Task DuplicateEpisodeNumbers_AnIncrementalSyncDoesNotFetchTheSeriesAgain()
+    {
+        var episodes = DuplicatedSeason();
+        await RunSeriesSyncAsync(useShippedDefaults: true, episodes).ConfigureAwait(true);
+        var second = await RunSeriesSyncAsync(useShippedDefaults: true, episodes).ConfigureAwait(true);
+
+        _client.Verify(c => c.GetSeriesStreamsBySeriesAsync(It.IsAny<ConnectionInfo>(), 7, It.IsAny<CancellationToken>()), Times.Once());
+        second.EpisodeNameCollisions.Should().Be(0);
+        _log.Should().NotContain(l => l.Contains("because local STRM files are missing", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task DuplicateEpisodeNumbers_SmartSkipKeepsTheSeriesWhenEveryFileIsThere()
+    {
+        _configure = p => p.EnableIncrementalSync = false;
+        var episodes = DuplicatedSeason();
+        var first = await RunSeriesSyncAsync(useShippedDefaults: true, episodes).ConfigureAwait(true);
+        var second = await RunSeriesSyncAsync(useShippedDefaults: true, episodes).ConfigureAwait(true);
+
+        first.EpisodesCreated.Should().Be(2);
+        first.EpisodeNameCollisions.Should().Be(2);
+
+        // A smart-skipped series never reaches the write loop, so nothing collides the second time.
+        second.EpisodeNameCollisions.Should().Be(0);
+        second.EpisodesCreated.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task DuplicateEpisodeNumbers_AMissingFileIsStillRepaired()
+    {
+        var episodes = DuplicatedSeason();
+        await RunSeriesSyncAsync(useShippedDefaults: true, episodes).ConfigureAwait(true);
+        var files = Directory.GetFiles(Path.Combine(_libraryPath, "Series"), "*.strm", SearchOption.AllDirectories);
+        File.Delete(files[0]);
+
+        var second = await RunSeriesSyncAsync(useShippedDefaults: true, episodes).ConfigureAwait(true);
+
+        second.EpisodesCreated.Should().Be(1);
+        Directory.GetFiles(Path.Combine(_libraryPath, "Series"), "*.strm", SearchOption.AllDirectories).Should().HaveCount(2);
+    }
+
+    // CodeRabbit on #213: once duplicates count once, a duplicated season that goes from E01/E02
+    // to E01/E03 still counts two files, and the old E02 file must not stand in for the new E03.
+    [Fact]
+    public async Task DuplicateEpisodeNumbers_SmartSkipStillWritesANewNumberWhenTheCountStaysTheSame()
+    {
+        _configure = p => p.EnableIncrementalSync = false;
+        await RunSeriesSyncAsync(useShippedDefaults: true, DuplicatedSeason()).ConfigureAwait(true);
+
+        var changed = DuplicatedSeason().Select(e => e.EpisodeNum == 2
+            ? new Episode { EpisodeId = e.EpisodeId + 1000, EpisodeNum = 3, Season = 1, Title = "Third", ContainerExtension = "mkv" }
+            : e).ToArray();
+        var second = await RunSeriesSyncAsync(useShippedDefaults: true, changed).ConfigureAwait(true);
+
+        second.EpisodesCreated.Should().Be(1);
+        Directory.GetFiles(Path.Combine(_libraryPath, "Series"), "*S01E03*.strm", SearchOption.AllDirectories).Should().HaveCount(1);
+    }
+
+    [Fact]
+    public async Task SmartSkip_ARetitledEpisodeKeepsItsFile()
+    {
+        _configure = p => p.EnableIncrementalSync = false;
+        await RunSeriesSyncAsync(
+            useShippedDefaults: true,
+            new Episode { EpisodeId = 11, EpisodeNum = 1, Season = 1, Title = "Episode 1", ContainerExtension = "mkv" }).ConfigureAwait(true);
+
+        var second = await RunSeriesSyncAsync(
+            useShippedDefaults: true,
+            new Episode { EpisodeId = 11, EpisodeNum = 1, Season = 1, Title = "The Real Title", ContainerExtension = "mkv" }).ConfigureAwait(true);
+
+        second.EpisodesCreated.Should().Be(0);
+        Directory.GetFiles(Path.Combine(_libraryPath, "Series"), "*.strm", SearchOption.AllDirectories).Should().HaveCount(1);
+    }
+
+    // CodeRabbit on #213: a removal pattern can take out the " - " before SxxEyy, and such files
+    // must still count as present, or the series is rewritten on every sync.
+    [Fact]
+    public async Task SmartSkip_KeepsASeriesWhoseFileNamesARemovalPatternChanged()
+    {
+        _configure = p =>
+        {
+            p.EnableIncrementalSync = false;
+            p.RegexRemovalPatterns = "[ ]+-[ ]+";
+        };
+        var episodes = DuplicatedSeason();
+        var first = await RunSeriesSyncAsync(useShippedDefaults: true, episodes).ConfigureAwait(true);
+        Directory.GetFiles(Path.Combine(_libraryPath, "Series"), "*S01E01Pilot.strm", SearchOption.AllDirectories).Should().HaveCount(1);
+
+        var second = await RunSeriesSyncAsync(useShippedDefaults: true, episodes).ConfigureAwait(true);
+
+        first.EpisodesCreated.Should().Be(2);
+        second.EpisodeNameCollisions.Should().Be(0);
+    }
+
+    // CodeRabbit on #213: the incremental check runs before any fetch, so a count alone let the
+    // stale E02 file stand in for a deleted E03 as long as last_modified stayed the same. The
+    // snapshot now records the listed numbers and the check looks for each one.
+    [Fact]
+    public async Task DuplicateEpisodeNumbers_IncrementalSyncRestoresADeletedEpisodeWhenAStaleFileIsLeft()
+    {
+        _seriesLastModified = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        await RunSeriesSyncAsync(useShippedDefaults: true, DuplicatedSeason()).ConfigureAwait(true);
+
+        var changed = DuplicatedSeason().Select(e => e.EpisodeNum == 2
+            ? new Episode { EpisodeId = e.EpisodeId + 1000, EpisodeNum = 3, Season = 1, Title = "Third", ContainerExtension = "mkv" }
+            : e).ToArray();
+        _seriesLastModified = _seriesLastModified.Value.AddDays(1);
+        await RunSeriesSyncAsync(useShippedDefaults: true, changed).ConfigureAwait(true);
+
+        var third = Directory.GetFiles(Path.Combine(_libraryPath, "Series"), "*S01E03*.strm", SearchOption.AllDirectories).Should().ContainSingle().Subject;
+        File.Delete(third);
+
+        var last = await RunSeriesSyncAsync(useShippedDefaults: true, changed).ConfigureAwait(true);
+
+        last.EpisodesCreated.Should().Be(1);
+        File.Exists(third).Should().BeTrue();
+    }
+
+    // Two numbers, each listed twice with the same title, as in the #208 report.
+    private static Episode[] DuplicatedSeason() =>
+    [
+        new Episode { EpisodeId = 101, EpisodeNum = 1, Season = 1, Title = "Pilot", ContainerExtension = "mkv" },
+        new Episode { EpisodeId = 102, EpisodeNum = 2, Season = 1, Title = "Second", ContainerExtension = "mkv" },
+        new Episode { EpisodeId = 201, EpisodeNum = 1, Season = 1, Title = "Pilot", ContainerExtension = "mkv" },
+        new Episode { EpisodeId = 202, EpisodeNum = 2, Season = 1, Title = "Second", ContainerExtension = "mkv" },
+    ];
+
+    private Task<SyncResult> RunSeriesSyncAsync(params Episode[] episodes)
+        => RunSeriesSyncAsync(useShippedDefaults: false, episodes);
+
+    private async Task<SyncResult> RunSeriesSyncAsync(bool useShippedDefaults, params Episode[] episodes)
     {
         _client.Setup(c => c.GetSeriesCategoryAsync(It.IsAny<ConnectionInfo>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new List<Category> { new() { CategoryId = 1, CategoryName = "Shows" } });
         _client.Setup(c => c.GetSeriesByCategoryAsync(It.IsAny<ConnectionInfo>(), 1, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new List<Series> { new() { SeriesId = 7, Name = "Collide Show (2024)" } });
+            .ReturnsAsync(new List<Series> { new() { SeriesId = 7, Name = "Collide Show (2024)", LastModified = _seriesLastModified } });
         _client.Setup(c => c.GetSeriesStreamsBySeriesAsync(It.IsAny<ConnectionInfo>(), 7, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new SeriesStreamInfo
             {
@@ -1301,7 +1437,7 @@ public class StrmNameCollisionTests : IDisposable
                 Episodes = new Dictionary<int, ICollection<Episode>> { [1] = new List<Episode>(episodes) },
             });
 
-        return await RunSyncAsync(syncMovies: false, syncSeries: true, useShippedDefaults: false).ConfigureAwait(true);
+        return await RunSyncAsync(syncMovies: false, syncSeries: true, useShippedDefaults: useShippedDefaults).ConfigureAwait(true);
     }
 
     // Neither comparer is safe on both platforms: case-sensitively "The Matrix" and "THE MATRIX"

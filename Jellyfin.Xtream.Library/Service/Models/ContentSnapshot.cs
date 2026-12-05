@@ -185,6 +185,15 @@ public class SeriesSnapshot
     public int EpisodeCount { get; set; }
 
     /// <summary>
+    /// Gets or sets the episode numbers per season the provider listed, as written by
+    /// <c>EpisodeNumberSet.Encode</c> (for example <c>1:1-12,14;2:1-10</c>). Lets a skip check
+    /// confirm that every listed episode has a file, which a count alone cannot: a file of an
+    /// episode the provider no longer lists would stand in for a missing one (CodeRabbit on #213).
+    /// Null in a snapshot written before this was recorded; the checks then use the count only.
+    /// </summary>
+    public string? EpisodeNumbers { get; set; }
+
+    /// <summary>
     /// Gets or sets when the series was last modified.
     /// </summary>
     public DateTime LastModified { get; set; }
