@@ -862,8 +862,10 @@ public partial class StrmSyncService
                 if (file.StartsWith(seriesPath, StringComparison.OrdinalIgnoreCase))
                 {
                     string? episodeUrl = ReadStrmUrl(file);
+                    // A sibling saved without an account does not sync, so it claims nothing:
+                    // its host alone would keep every stale file on that host forever (CodeRabbit).
                     return !movieOwners.WroteEpisodeUrl(episodeUrl)
-                        && siblingOwners.Any(sibling => sibling.WroteEpisodeUrl(episodeUrl));
+                        && siblingOwners.Any(sibling => !string.IsNullOrEmpty(sibling.Username) && sibling.WroteEpisodeUrl(episodeUrl));
                 }
 
                 return false;

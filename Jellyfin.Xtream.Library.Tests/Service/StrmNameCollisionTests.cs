@@ -2328,6 +2328,27 @@ public class StrmNameCollisionTests : IDisposable
         File.Exists(stray).Should().BeFalse("no configured provider writes that URL");
     }
 
+    [Fact]
+    public async Task ASiblingWithoutAnAccount_DoesNotKeepStaleEpisodesOnItsHost()
+    {
+        SetProviderSeries(0, 7, "Show A (2020)", 12);
+        _configure = p =>
+        {
+            p.CleanupOrphans = true;
+            if (p.Name == "test1")
+            {
+                p.Username = string.Empty;
+            }
+        };
+        await RunSyncAsync(syncMovies: false, syncSeries: true, useShippedDefaults: false, providerCount: 2).ConfigureAwait(true);
+        var stray = Path.Combine(_libraryPath, "Series", "Show A (2020)", "Season 1", "Show A (2020) - S01E99.strm");
+        File.WriteAllText(stray, "http://provider1.test/series/old-user/p/9999.mkv");
+
+        await RunSyncAsync(syncMovies: false, syncSeries: true, useShippedDefaults: false, providerCount: 2).ConfigureAwait(true);
+
+        File.Exists(stray).Should().BeFalse("a provider with no account syncs nothing, so it owns no files");
+    }
+
     private void SetProviderSeries(int providerIndex, int seriesId, string name, int episodeCount)
     {
         string baseUrl = $"http://provider{providerIndex}.test";
