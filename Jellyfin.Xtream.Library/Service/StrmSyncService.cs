@@ -3396,7 +3396,7 @@ public partial class StrmSyncService
                             // to E01/E03 still counts two (CodeRabbit on #213). Every listed episode
                             // number needs a file in its season folder. The title is left out, so a
                             // retitled episode keeps its file as before.
-                            if (!HasFileForEveryEpisode(seriesFolderPath, seriesInfo, existingStrms))
+                            if (!HasFileForEveryEpisode(seriesFolderPath, seriesName, seriesInfo, provider, existingStrms))
                             {
                                 anyNeedsSync = true;
                                 break;
@@ -3802,23 +3802,27 @@ public partial class StrmSyncService
     }
 
     /// <summary>
-    /// Whether every episode number the provider lists has a STRM file in its season folder. Files
-    /// are matched on their season folder and the "SxxEyy" part of the name only, so a retitled
-    /// episode still counts as present.
+    /// Whether every episode number the provider lists has a STRM file in its season folder. An
+    /// episode is present when the file name a sync would write exists, or when a file in its season
+    /// folder carries its " - SxxEyy" part. The first covers names that file name removal patterns
+    /// changed (CodeRabbit on #213), the second a retitled episode, which keeps its file as before.
     /// </summary>
     /// <param name="seriesFolderPath">The series folder.</param>
+    /// <param name="seriesName">The sanitized series name, as passed to <see cref="BuildEpisodeFileName"/>.</param>
     /// <param name="info">The series info from the provider.</param>
+    /// <param name="provider">The provider, for its title and file name removal settings.</param>
     /// <param name="existingStrms">Every STRM file under the series folder.</param>
     /// <returns>True when no listed episode number is missing a file.</returns>
-    internal static bool HasFileForEveryEpisode(string seriesFolderPath, SeriesStreamInfo info, IEnumerable<string> existingStrms)
+    internal static bool HasFileForEveryEpisode(string seriesFolderPath, string seriesName, SeriesStreamInfo info, ProviderConfig provider, IEnumerable<string> existingStrms)
     {
         if (info.Episodes == null)
         {
             return true;
         }
 
+        var files = new HashSet<string>(existingStrms, PathClaimComparer);
         var present = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var strm in existingStrms)
+        foreach (var strm in files)
         {
             var match = EpisodeNumberPattern().Match(Path.GetFileName(strm));
             if (match.Success)
@@ -3834,7 +3838,8 @@ public partial class StrmSyncService
             foreach (var episode in episodes)
             {
                 string token = $" - S{seasonStr}E{episode.EpisodeNum.ToString("D2", System.Globalization.CultureInfo.InvariantCulture)}";
-                if (!present.Contains(seasonFolder + "|" + token))
+                if (!present.Contains(seasonFolder + "|" + token)
+                    && !files.Contains(Path.Combine(seasonFolder, BuildEpisodeFileName(seriesName, seasonNumber, episode, provider.CustomTitleRemoveTerms, provider.RegexRemovalPatterns))))
                 {
                     return false;
                 }

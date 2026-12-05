@@ -1367,6 +1367,26 @@ public class StrmNameCollisionTests : IDisposable
         Directory.GetFiles(Path.Combine(_libraryPath, "Series"), "*.strm", SearchOption.AllDirectories).Should().HaveCount(1);
     }
 
+    // CodeRabbit on #213: a removal pattern can take out the " - " before SxxEyy, and such files
+    // must still count as present, or the series is rewritten on every sync.
+    [Fact]
+    public async Task SmartSkip_KeepsASeriesWhoseFileNamesARemovalPatternChanged()
+    {
+        _configure = p =>
+        {
+            p.EnableIncrementalSync = false;
+            p.RegexRemovalPatterns = "[ ]+-[ ]+";
+        };
+        var episodes = DuplicatedSeason();
+        var first = await RunSeriesSyncAsync(useShippedDefaults: true, episodes).ConfigureAwait(true);
+        Directory.GetFiles(Path.Combine(_libraryPath, "Series"), "*S01E01Pilot.strm", SearchOption.AllDirectories).Should().HaveCount(1);
+
+        var second = await RunSeriesSyncAsync(useShippedDefaults: true, episodes).ConfigureAwait(true);
+
+        first.EpisodesCreated.Should().Be(2);
+        second.EpisodeNameCollisions.Should().Be(0);
+    }
+
     // Two numbers, each listed twice with the same title, as in the #208 report.
     private static Episode[] DuplicatedSeason() =>
     [
