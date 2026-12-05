@@ -57,7 +57,13 @@ public class EpisodeNumberSetTests
     [InlineData("x")]
     [InlineData("1:a")]
     [InlineData("1:5-2")]
+    [InlineData("1:")]
+    [InlineData("1:1,,2")]
     public void Decode_RejectsMalformedText(string text) => EpisodeNumberSet.Decode(text).Should().BeNull();
+
+    [Fact]
+    public void Decode_ARangeEndingAtTheLargestNumberEnds()
+        => EpisodeNumberSet.Decode("1:2147483646-2147483647")![1].Should().HaveCount(2);
 
     [Fact]
     public void FolderHasEvery_MatchesOnSeasonFolderAndNumber()
@@ -74,6 +80,15 @@ public class EpisodeNumberSetTests
             EpisodeNumberSet.FolderHasEvery(root, "1:1-3").Should().BeFalse();
             EpisodeNumberSet.FolderHasEvery(root, "2:1").Should().BeFalse();
             EpisodeNumberSet.FolderHasEvery(root, null).Should().BeTrue();
+
+            // A series name with its own SxxEyy part does not hide the episode's.
+            File.WriteAllText(Path.Combine(season, "S01E99 Show - S01E03.strm"), "x");
+            EpisodeNumberSet.FolderHasEvery(root, "1:1-3").Should().BeTrue();
+
+            // A name a removal pattern stripped of its number may be the missing episode.
+            File.WriteAllText(Path.Combine(season, "Show.strm"), "x");
+            EpisodeNumberSet.FolderHasEvery(root, "1:1-4").Should().BeTrue();
+            EpisodeNumberSet.FolderHasEvery(root, "1:1-5").Should().BeFalse();
         }
         finally
         {

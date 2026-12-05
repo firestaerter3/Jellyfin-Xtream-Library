@@ -110,6 +110,11 @@ public static partial class EpisodeNumberSet
             var numbers = new HashSet<int>();
             foreach (var run in seasonPart[(colon + 1)..].Split(','))
             {
+                if (run.Length == 0)
+                {
+                    return null;
+                }
+
                 var dash = run.IndexOf('-', 1);
                 if (dash < 0)
                 {
@@ -129,9 +134,9 @@ public static partial class EpisodeNumberSet
                     return null;
                 }
 
-                for (int n = from; n <= to; n++)
+                for (long n = from; n <= to; n++)
                 {
-                    numbers.Add(n);
+                    numbers.Add((int)n);
                 }
             }
 
@@ -142,21 +147,35 @@ public static partial class EpisodeNumberSet
     }
 
     /// <summary>
-    /// The season folder and episode number of each file whose name carries an "SxxEyy" part.
+    /// The season folder and episode number of each file whose name carries an "SxxEyy" part. Every
+    /// such part in a name counts, not only the first: a series named "S01E99 Show" puts one before
+    /// the episode's own (CodeRabbit on #213).
     /// </summary>
     /// <param name="files">STRM files under a series folder.</param>
     /// <returns>Keys as built by <see cref="Key"/>.</returns>
-    public static HashSet<string> Present(IEnumerable<string> files)
+    public static HashSet<string> Present(IEnumerable<string> files) => Collect(files, out _);
+
+    private static HashSet<string> Collect(IEnumerable<string> files, out int withoutNumber)
     {
+        withoutNumber = 0;
         var present = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var file in files)
         {
-            var match = NumberPattern().Match(Path.GetFileName(file));
-            if (match.Success
-                && int.TryParse(match.Groups[1].ValueSpan, NumberStyles.Integer, CultureInfo.InvariantCulture, out int season)
-                && int.TryParse(match.Groups[2].ValueSpan, NumberStyles.Integer, CultureInfo.InvariantCulture, out int episode))
+            string folder = Path.GetDirectoryName(file) ?? string.Empty;
+            bool found = false;
+            foreach (Match match in NumberPattern().Matches(Path.GetFileName(file)))
             {
-                present.Add(Key(Path.GetDirectoryName(file) ?? string.Empty, season, episode));
+                if (int.TryParse(match.Groups[1].ValueSpan, NumberStyles.Integer, CultureInfo.InvariantCulture, out int season)
+                    && int.TryParse(match.Groups[2].ValueSpan, NumberStyles.Integer, CultureInfo.InvariantCulture, out int episode))
+                {
+                    present.Add(Key(folder, season, episode));
+                    found = true;
+                }
+            }
+
+            if (!found)
+            {
+                withoutNumber++;
             }
         }
 
@@ -189,23 +208,17 @@ public static partial class EpisodeNumberSet
         }
 
         HashSet<string> present;
+        int withoutNumber;
         try
         {
-            var files = Directory.GetFiles(seriesFolderPath, "*.strm", SearchOption.AllDirectories);
-            present = Present(files);
-
-            // A removal pattern that takes out the SxxEyy part leaves nothing to match on. Saying
-            // "incomplete" then would fetch the series on every sync, so leave it to the count.
-            if (present.Count == 0 && files.Length > 0)
-            {
-                return true;
-            }
+            present = Collect(Directory.GetFiles(seriesFolderPath, "*.strm", SearchOption.AllDirectories), out withoutNumber);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             return false;
         }
 
+        int missing = 0;
         foreach (var (season, episodes) in numbers)
         {
             string seasonFolder = Path.Combine(seriesFolderPath, $"Season {season}");
@@ -213,12 +226,16 @@ public static partial class EpisodeNumberSet
             {
                 if (!present.Contains(Key(seasonFolder, season, episode)))
                 {
-                    return false;
+                    missing++;
                 }
             }
         }
 
-        return true;
+        // A removal pattern can take the SxxEyy part out of some names. Each such file may be one of
+        // the missing episodes, and saying "incomplete" for it would fetch the series on every sync,
+        // so those are left to the count. A stale file still carries its own number, so it cannot
+        // cover for a missing episode this way.
+        return missing <= withoutNumber;
     }
 
     [GeneratedRegex(@"S(\d{2,})E(\d{2,})(?!\d)", RegexOptions.CultureInvariant)]
