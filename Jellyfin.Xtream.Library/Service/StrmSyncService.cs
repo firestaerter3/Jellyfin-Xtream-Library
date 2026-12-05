@@ -832,10 +832,11 @@ public partial class StrmSyncService
             CurrentProgress.Phase = "Cleaning up orphans";
             CurrentProgress.CurrentItem = string.Empty;
 
-            // A movie file whose URL points at another configured provider on this path is that
-            // provider's to clean up: this provider's catalogue says nothing about its stream, so it is
-            // not an orphan here. Otherwise two providers on one path delete and recreate each other's
-            // files on every sync. A file from a server no provider uses any more is still an orphan.
+            // A movie or episode file whose URL points at another configured provider on this path is
+            // that provider's to clean up: this provider's catalogue says nothing about its stream, so
+            // it is not an orphan here. Otherwise two providers on one path delete and recreate each
+            // other's files on every sync, or, with a large share, the threshold blocks every cleanup
+            // (episodes, GitHub #209). A file from a server no provider uses any more is still an orphan.
             var siblingOwners = SharingProviders(Plugin.Instance.Configuration.Providers, provider)
                 .Where(other => !ReferenceEquals(other, provider))
                 .Select(other =>
@@ -846,14 +847,28 @@ public partial class StrmSyncService
                 .ToList();
             bool BelongsToSiblingProvider(string file)
             {
-                if (siblingOwners.Count == 0 || !file.StartsWith(moviesPath, StringComparison.OrdinalIgnoreCase))
+                if (siblingOwners.Count == 0)
                 {
                     return false;
                 }
 
-                string? url = ReadStrmUrl(file);
-                return movieOwners.OwnerOf(url) == StrmOwnerResolver.OtherProvider
-                    && siblingOwners.Any(sibling => sibling.OwnerOf(url) is int owner && owner >= 0);
+                if (file.StartsWith(moviesPath, StringComparison.OrdinalIgnoreCase))
+                {
+                    string? movieUrl = ReadStrmUrl(file);
+                    return movieOwners.OwnerOf(movieUrl) == StrmOwnerResolver.OtherProvider
+                        && siblingOwners.Any(sibling => sibling.OwnerOf(movieUrl) is int owner && owner >= 0);
+                }
+
+                if (file.StartsWith(seriesPath, StringComparison.OrdinalIgnoreCase))
+                {
+                    string? episodeUrl = ReadStrmUrl(file);
+                    // A sibling saved without an account does not sync, so it claims nothing:
+                    // its host alone would keep every stale file on that host forever (CodeRabbit).
+                    return !movieOwners.WroteEpisodeUrl(episodeUrl)
+                        && siblingOwners.Any(sibling => !string.IsNullOrEmpty(sibling.Username) && sibling.WroteEpisodeUrl(episodeUrl));
+                }
+
+                return false;
             }
 
             // Files the movie sync already removed are not orphans; counted as such, a label change

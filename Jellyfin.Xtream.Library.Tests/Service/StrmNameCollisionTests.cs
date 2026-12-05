@@ -2273,6 +2273,108 @@ public class StrmNameCollisionTests : IDisposable
         return await RunSyncAsync(syncMovies: true, syncSeries: false, useShippedDefaults, providerCount: 1, proactiveMediaInfo, groupByTmdbId, cleanupOrphans).ConfigureAwait(true);
     }
 
+    // Two providers on one path both sync series. Orphan cleanup only knew another provider's
+    // movie files, so each provider counted the other's episodes as its own orphans (GitHub #209).
+    // With a large other share the threshold blocked every episode cleanup; with a small one the
+    // other provider's episodes were deleted.
+    [Fact]
+    public async Task TwoProvidersSharingAPath_EpisodeCleanupRemovesOnlyItsOwnDroppedEpisode()
+    {
+        SetProviderSeries(0, 7, "Show A (2020)", 12);
+        SetProviderSeries(1, 8, "Show B (2021)", 12);
+        _configure = p => p.CleanupOrphans = true;
+        await RunSyncAsync(syncMovies: false, syncSeries: true, useShippedDefaults: false, providerCount: 2).ConfigureAwait(true);
+        EpisodeFiles("Show A (2020)").Should().HaveCount(12);
+        EpisodeFiles("Show B (2021)").Should().HaveCount(12);
+
+        SetProviderSeries(0, 7, "Show A (2020)", 11);
+        var result = await RunSyncAsync(syncMovies: false, syncSeries: true, useShippedDefaults: false, providerCount: 2).ConfigureAwait(true);
+
+        EpisodeFiles("Show A (2020)").Should().HaveCount(11, "the episode provider 0 dropped is its orphan");
+        EpisodeFiles("Show B (2021)").Should().HaveCount(12);
+        result.EpisodesDeleted.Should().Be(1);
+        result.EpisodeOrphansSkipped.Should().Be(0, "the other provider's episodes are not orphans, so nothing is held back");
+    }
+
+    [Fact]
+    public async Task TwoProvidersSharingAPath_ASmallShareOfTheOtherProvidersEpisodesIsNotDeleted()
+    {
+        SetProviderSeries(0, 7, "Show A (2020)", 30);
+        SetProviderSeries(1, 8, "Show B (2021)", 2);
+        _configure = p => p.CleanupOrphans = true;
+
+        await RunSyncAsync(syncMovies: false, syncSeries: true, useShippedDefaults: false, providerCount: 2).ConfigureAwait(true);
+        var result = await RunSyncAsync(syncMovies: false, syncSeries: true, useShippedDefaults: false, providerCount: 2).ConfigureAwait(true);
+
+        // Provider 1 writes its files back later in the same run, so the files alone would not
+        // show that provider 0 deleted them: 2 of 32 is under the threshold.
+        result.EpisodesDeleted.Should().Be(0);
+        result.EpisodesCreated.Should().Be(0);
+        EpisodeFiles("Show B (2021)").Should().HaveCount(2);
+        EpisodeFiles("Show A (2020)").Should().HaveCount(30);
+    }
+
+    [Fact]
+    public async Task OneProviderAlone_StillRemovesEpisodesOfAServerItNoLongerUses()
+    {
+        SetProviderSeries(0, 7, "Show A (2020)", 12);
+        _configure = p => p.CleanupOrphans = true;
+        await RunSyncAsync(syncMovies: false, syncSeries: true, useShippedDefaults: false, providerCount: 1).ConfigureAwait(true);
+        var stray = Path.Combine(_libraryPath, "Series", "Show A (2020)", "Season 1", "Show A (2020) - S01E99.strm");
+        File.WriteAllText(stray, "http://old-server.test/series/u/p/9999.mkv");
+
+        await RunSyncAsync(syncMovies: false, syncSeries: true, useShippedDefaults: false, providerCount: 1).ConfigureAwait(true);
+
+        File.Exists(stray).Should().BeFalse("no configured provider writes that URL");
+    }
+
+    [Fact]
+    public async Task ASiblingWithoutAnAccount_DoesNotKeepStaleEpisodesOnItsHost()
+    {
+        SetProviderSeries(0, 7, "Show A (2020)", 12);
+        _configure = p =>
+        {
+            p.CleanupOrphans = true;
+            if (p.Name == "test1")
+            {
+                p.Username = string.Empty;
+            }
+        };
+        await RunSyncAsync(syncMovies: false, syncSeries: true, useShippedDefaults: false, providerCount: 2).ConfigureAwait(true);
+        var stray = Path.Combine(_libraryPath, "Series", "Show A (2020)", "Season 1", "Show A (2020) - S01E99.strm");
+        File.WriteAllText(stray, "http://provider1.test/series/old-user/p/9999.mkv");
+
+        await RunSyncAsync(syncMovies: false, syncSeries: true, useShippedDefaults: false, providerCount: 2).ConfigureAwait(true);
+
+        File.Exists(stray).Should().BeFalse("a provider with no account syncs nothing, so it owns no files");
+    }
+
+    private void SetProviderSeries(int providerIndex, int seriesId, string name, int episodeCount)
+    {
+        string baseUrl = $"http://provider{providerIndex}.test";
+        _client.Setup(c => c.GetSeriesCategoryAsync(It.Is<ConnectionInfo>(i => i.BaseUrl == baseUrl), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<Category> { new() { CategoryId = 1, CategoryName = "Shows" } });
+        _client.Setup(c => c.GetSeriesByCategoryAsync(It.Is<ConnectionInfo>(i => i.BaseUrl == baseUrl), 1, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<Series> { new() { SeriesId = seriesId, Name = name } });
+        _client.Setup(c => c.GetSeriesStreamsBySeriesAsync(It.Is<ConnectionInfo>(i => i.BaseUrl == baseUrl), seriesId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(() => new SeriesStreamInfo
+            {
+                Seasons = new List<Season> { new() { SeasonNumber = 1 } },
+                Episodes = new Dictionary<int, ICollection<Episode>>
+                {
+                    [1] = Enumerable.Range(1, episodeCount)
+                        .Select(n => new Episode { EpisodeId = (seriesId * 1000) + n, EpisodeNum = n, Season = 1, Title = $"Episode {n}", ContainerExtension = "mkv" })
+                        .ToList<Episode>(),
+                },
+            });
+    }
+
+    private string[] EpisodeFiles(string seriesFolder)
+    {
+        var dir = Path.Combine(_libraryPath, "Series", seriesFolder);
+        return Directory.Exists(dir) ? Directory.GetFiles(dir, "*.strm", SearchOption.AllDirectories) : [];
+    }
+
     private Task<SyncResult> RunSyncAsync(bool syncMovies, bool syncSeries, bool useShippedDefaults)
         => RunSyncAsync(syncMovies, syncSeries, useShippedDefaults, providerCount: 1);
 
