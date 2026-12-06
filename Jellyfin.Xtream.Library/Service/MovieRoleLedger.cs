@@ -46,6 +46,7 @@ internal sealed class MovieRoleLedger
     private readonly HashSet<string> _created = new(StringComparer.OrdinalIgnoreCase);
     private readonly Func<string, int?> _ownerOfFile;
     private readonly Func<string, string, int, string?> _alternativePathFor;
+    private readonly Action<string, Exception>? _onWriteFailure;
     private HashSet<int>? _catalogue;
 
     /// <summary>
@@ -59,10 +60,15 @@ internal sealed class MovieRoleLedger
     /// Where a stream's alternative file goes, given the folder, the plain file name and the stream id. Null when
     /// the name is held by another stream's file.
     /// </param>
-    internal MovieRoleLedger(Func<string, int?> ownerOfFile, Func<string, string, int, string?> alternativePathFor)
+    /// <param name="onWriteFailure">Told of a file the ledger could not write, with the error; may be null.</param>
+    internal MovieRoleLedger(
+        Func<string, int?> ownerOfFile,
+        Func<string, string, int, string?> alternativePathFor,
+        Action<string, Exception>? onWriteFailure = null)
     {
         _ownerOfFile = ownerOfFile;
         _alternativePathFor = alternativePathFor;
+        _onWriteFailure = onWriteFailure;
     }
 
     /// <summary>
@@ -240,16 +246,24 @@ internal sealed class MovieRoleLedger
             }
         }
 
+        // Written to a temp file and moved over the label's file, so a write that fails part way
+        // leaves the old file whole instead of empty; an empty file names no stream, and no later
+        // incremental run would touch it again. The candidate stays for the next run to retry
+        // (firestaerter3 and CodeRabbit on #207).
+        string temp = slot.PrimaryPath + ".handover";
         try
         {
-            File.WriteAllText(slot.PrimaryPath, slot.Candidates[winner]);
+            File.WriteAllText(temp, slot.Candidates[winner]);
+            File.Move(temp, slot.PrimaryPath, overwrite: true);
         }
-        catch (IOException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            return;
-        }
-        catch (UnauthorizedAccessException)
-        {
+            if (File.Exists(temp))
+            {
+                TryDelete(temp);
+            }
+
+            _onWriteFailure?.Invoke(slot.PrimaryPath, ex);
             return;
         }
 

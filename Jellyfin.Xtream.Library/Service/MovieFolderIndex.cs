@@ -76,7 +76,10 @@ internal static class MovieFolderIndex
                     index[streamId] = folders;
                 }
 
-                if (!folders.Contains(folderName, StringComparer.OrdinalIgnoreCase))
+                // Ordinal: one listing never names a folder twice in different case, so two names
+                // that differ only in case are two folders, as on a case-sensitive file system
+                // (CodeRabbit on #207).
+                if (!folders.Contains(folderName, StringComparer.Ordinal))
                 {
                     folders.Add(folderName);
                 }
@@ -88,14 +91,16 @@ internal static class MovieFolderIndex
 
     /// <summary>
     /// The folder a stream with files in several folders stays in: the one the last sync recorded,
-    /// else the ordinal-first, so the choice does not depend on directory order.
+    /// spelled exactly so, then one that differs from it only in case, else the ordinal-first, so the
+    /// choice does not depend on directory order.
     /// </summary>
     /// <param name="folders">Folders holding a file of the stream; not empty.</param>
     /// <param name="recordedFolder">Folder the snapshot recorded for the stream, may be null.</param>
     /// <returns>The folder to use.</returns>
     internal static string Pick(IReadOnlyList<string> folders, string? recordedFolder)
     {
-        var recorded = folders.FirstOrDefault(f => string.Equals(f, recordedFolder, StringComparison.OrdinalIgnoreCase));
+        var recorded = folders.FirstOrDefault(f => string.Equals(f, recordedFolder, StringComparison.Ordinal))
+            ?? folders.Where(f => string.Equals(f, recordedFolder, StringComparison.OrdinalIgnoreCase)).Order(StringComparer.Ordinal).FirstOrDefault();
         return recorded ?? folders.Order(StringComparer.Ordinal).First();
     }
 }

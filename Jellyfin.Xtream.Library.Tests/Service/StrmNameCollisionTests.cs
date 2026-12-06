@@ -846,6 +846,21 @@ public class StrmNameCollisionTests : IDisposable
         MovieFolderIndex.Pick(folders, null).Should().Be("Gladiator (2000) [tmdbid-98]");
     }
 
+    // CodeRabbit on #207: on a case-sensitive file system "Movie" and "movie" are two folders. The one
+    // the snapshot recorded exactly is the one the stream stays in, whichever comes first.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Pick_PrefersTheExactlyRecordedFolder_OverOneDifferingOnlyInCase(bool reversed)
+    {
+        string[] folders = reversed
+            ? ["movie [tmdbid-1]", "Movie [tmdbid-1]"]
+            : ["Movie [tmdbid-1]", "movie [tmdbid-1]"];
+
+        MovieFolderIndex.Pick(folders, "movie [tmdbid-1]").Should().Be("movie [tmdbid-1]");
+        MovieFolderIndex.Pick(folders, "Movie [tmdbid-1]").Should().Be("Movie [tmdbid-1]");
+    }
+
     // Mirco 16.11.: two streams of one film with the same label showed as "EN" and "EN - 300" in the
     // version picker. With the setting on, only the lowest stream id is written.
     [Theory]
@@ -1152,6 +1167,137 @@ public class StrmNameCollisionTests : IDisposable
         }
     }
 
+    // firestaerter3 on #207 (1): with one category per batch, the dropped stream 300 turns up under NF
+    // first and under DE only in a later batch. The write path labels it DE, read over all of its
+    // categories. The unchanged path read only the first batch's, labelled it EN, and so registered it
+    // for EN's file, which 200 keeps, instead of the departed DE holder's.
+    [Fact]
+    public async Task OneStreamPerLabel_AnUnchangedCandidate_IsLabelledFromAllItsCategories()
+    {
+        foreach (var id in new[] { 100, 200, 300 })
+        {
+            VodInfoWithTmdbId(id, "42");
+        }
+
+        _configure = p =>
+        {
+            p.OneStreamPerVersionLabel = true;
+            p.CategoryBatchSize = 1;
+        };
+        await RunLanguageSyncAsync(
+            [
+                (1, "NF - Action", [Movie(200, "The Film (2024)"), Movie(300, "The Film (2024)")]),
+                (2, "DE - Kino", [Movie(100, "The Film (2024)"), Movie(300, "The Film (2024)")]),
+            ],
+            incremental: true,
+            cleanupOrphans: true).ConfigureAwait(true);
+        var folder = Path.Combine(_libraryPath, "Movies", "The Film (2024) [tmdbid-42]");
+        var german = Path.Combine(folder, "The Film (2024) [tmdbid-42] - DE.strm");
+        var english = Path.Combine(folder, "The Film (2024) [tmdbid-42] - EN.strm");
+        (await StreamIdOfAsync(german).ConfigureAwait(true)).Should().Be(100);
+        (await StreamIdOfAsync(english).ConfigureAwait(true)).Should().Be(200);
+
+        await RunLanguageSyncAsync(
+            [
+                (1, "NF - Action", [Movie(200, "The Film (2024)"), Movie(300, "The Film (2024)")]),
+                (2, "DE - Kino", [Movie(300, "The Film (2024)")]),
+            ],
+            incremental: true,
+            cleanupOrphans: true).ConfigureAwait(true);
+
+        File.Exists(german).Should().BeTrue("stream 300 sits in a DE category and is listed");
+        (await StreamIdOfAsync(german).ConfigureAwait(true)).Should().Be(300);
+        (await StreamIdOfAsync(english).ConfigureAwait(true)).Should().Be(200);
+    }
+
+    // firestaerter3 and CodeRabbit on #207 (2): in Multiple folder mode, stream 200 is dropped in A,
+    // where 100 holds EN, and holds EN itself in B. When 100 leaves, 200 takes A's file over in place.
+    // The candidate check looked at every folder, found 200's file in B, and cleanup then deleted A's
+    // file, which only came back at the next full sync as a new item without its watched state.
+    [Fact]
+    public async Task OneStreamPerLabel_MultipleFolders_AFileInOneFolderDoesNotStopTheHandoverInAnother()
+    {
+        foreach (var id in new[] { 100, 200 })
+        {
+            VodInfoWithTmdbId(id, "42");
+        }
+
+        _configure = p =>
+        {
+            p.OneStreamPerVersionLabel = true;
+            p.MovieFolderMode = "Multiple";
+            p.MovieFolderMappings = "A=1,2\nB=3";
+        };
+        await RunLanguageSyncAsync(
+            [
+                (1, "HBO - Drama", [Movie(100, "The Film (2024)")]),
+                (2, "NF - Action", [Movie(200, "The Film (2024)")]),
+                (3, "AMZ - Action", [Movie(200, "The Film (2024)")]),
+            ],
+            incremental: true,
+            cleanupOrphans: true).ConfigureAwait(true);
+        var inA = Path.Combine(_libraryPath, "Movies", "A", "The Film (2024) [tmdbid-42]", "The Film (2024) [tmdbid-42] - EN.strm");
+        var inB = Path.Combine(_libraryPath, "Movies", "B", "The Film (2024) [tmdbid-42]", "The Film (2024) [tmdbid-42] - EN.strm");
+        (await StreamIdOfAsync(inA).ConfigureAwait(true)).Should().Be(100);
+        (await StreamIdOfAsync(inB).ConfigureAwait(true)).Should().Be(200);
+
+        await RunLanguageSyncAsync(
+            [
+                (1, "HBO - Drama", [Movie(400, "HBO - Other Film (2020)")]),
+                (2, "NF - Action", [Movie(200, "The Film (2024)")]),
+                (3, "AMZ - Action", [Movie(200, "The Film (2024)")]),
+            ],
+            incremental: true,
+            cleanupOrphans: true).ConfigureAwait(true);
+
+        File.Exists(inA).Should().BeTrue("stream 200 is listed for folder A");
+        (await StreamIdOfAsync(inA).ConfigureAwait(true)).Should().Be(200);
+        (await StreamIdOfAsync(inB).ConfigureAwait(true)).Should().Be(200);
+    }
+
+    // firestaerter3 and CodeRabbit on #207 (4): the holder's file is the folder's only one. It leaves in
+    // a run in which another category fails, so nothing is handed over, and cleanup takes its file and
+    // the then empty folder. The dropped stream is unchanged in the next run and had no folder to be a
+    // candidate in, so the film stayed missing until a full sync. It goes through the write path now.
+    [Fact]
+    public async Task OneStreamPerLabel_RecordedFolderGone_TheUnchangedCandidateIsWrittenAgain()
+    {
+        foreach (var id in new[] { 200, 300 })
+        {
+            VodInfoWithTmdbId(id, "42");
+        }
+
+        _configure = p => p.OneStreamPerVersionLabel = true;
+        await RunLanguageSyncAsync(
+            [
+                (2, "NF - Action", [Movie(200, "The Film (2024)")]),
+                (3, "AMZ - Action", [Movie(300, "The Film (2024)")]),
+                (4, "X - Misc", [Movie(900, "X - Misc (2001)")]),
+            ],
+            incremental: true,
+            cleanupOrphans: true).ConfigureAwait(true);
+        var folder = Path.Combine(_libraryPath, "Movies", "The Film (2024) [tmdbid-42]");
+        var english = Path.Combine(folder, "The Film (2024) [tmdbid-42] - EN.strm");
+        Directory.GetFiles(folder, "*.strm").Should().Equal(english);
+        (await StreamIdOfAsync(english).ConfigureAwait(true)).Should().Be(200);
+
+        (int Id, string Name, StreamInfo[] Streams)[] later =
+        [
+            (2, "NF - Action", [Movie(400, "NF - Other Film (2020)")]),
+            (3, "AMZ - Action", [Movie(300, "The Film (2024)")]),
+            (4, "X - Misc", [Movie(900, "X - Misc (2001)")]),
+        ];
+        _failCategoryId = 4;
+        await RunLanguageSyncAsync(later, incremental: true, cleanupOrphans: true).ConfigureAwait(true);
+        _failCategoryId = null;
+        Directory.Exists(folder).Should().BeFalse("cleanup took the departed holder's file and its empty folder");
+
+        await RunLanguageSyncAsync(later, incremental: true, cleanupOrphans: true).ConfigureAwait(true);
+
+        File.Exists(english).Should().BeTrue("stream 300 is listed and labelled EN");
+        (await StreamIdOfAsync(english).ConfigureAwait(true)).Should().Be(300);
+    }
+
     private static StreamInfo Movie(int id, string name) => new() { StreamId = id, Name = name, ContainerExtension = "mp4" };
 
     private async Task<SyncResult> RunLanguageSyncAsync((int Id, string Name, StreamInfo[] Streams)[] categories, bool incremental, bool cleanupOrphans = false, bool syncMovies = true, bool groupByTmdbId = true)
@@ -1307,6 +1453,34 @@ public class StrmNameCollisionTests : IDisposable
 
         ledger.SettleNewStreams(FileSet(primary), FileSet(primary)).Should().BeEmpty();
         StrmSyncService.ParseMovieStreamId(File.ReadAllText(primary)).Should().Be(200);
+    }
+
+    // firestaerter3 and CodeRabbit on #207 (3): a handover rewrites the label's file in place. Written
+    // straight into it, a failure part way left it empty, and an empty file names no stream, so no
+    // later incremental run touched it again. The new URL goes to a temp file first, so the label's
+    // file keeps its old content until the new one is complete, and the candidate stays for a retry.
+    // A directory in the temp file's place stands in for a write that fails.
+    [Fact]
+    public void Settle_Candidates_AFailedHandoverWrite_LeavesTheLabelFileAsItWasAndRetries()
+    {
+        var primary = WriteMainStrm(Path.Combine(_libraryPath, "Film [tmdbid-1]", "Film [tmdbid-1] - EN.strm"), 50);
+        var blocker = Directory.CreateDirectory(primary + ".handover");
+        var failed = new List<string>();
+        var ledger = new MovieRoleLedger(
+            path => File.Exists(path) ? StrmSyncService.ParseMovieStreamId(File.ReadAllText(path)) : null,
+            (folder, plainName, streamId) => Path.Combine(folder, StrmSyncService.AlternativeFileName(plainName, streamId)),
+            (path, _) => failed.Add(path));
+        ledger.SetCatalogue([200], complete: true);
+        ledger.RegisterCandidate(primary, 200, MainUrl(200));
+
+        ledger.SettleNewStreams(FileSet(), FileSet()).Should().BeEmpty();
+        File.ReadAllText(primary).Should().Be(MainUrl(50));
+        failed.Should().Equal(primary);
+
+        blocker.Delete();
+        ledger.SettleNewStreams(FileSet(), FileSet()).Should().ContainSingle().Which.StreamId.Should().Be(200);
+        File.ReadAllText(primary).Should().Be(MainUrl(200));
+        Directory.GetFileSystemEntries(Path.GetDirectoryName(primary)!).Should().Equal(primary);
     }
 
     [Fact]
