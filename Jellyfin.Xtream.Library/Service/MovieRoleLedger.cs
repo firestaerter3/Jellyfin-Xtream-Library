@@ -46,6 +46,7 @@ internal sealed class MovieRoleLedger
     private readonly HashSet<string> _created = new(StringComparer.OrdinalIgnoreCase);
     private readonly Func<string, int?> _ownerOfFile;
     private readonly Func<string, string, int, string?> _alternativePathFor;
+    private readonly Action<string, Exception>? _onWriteFailure;
     private HashSet<int>? _catalogue;
 
     /// <summary>
@@ -59,10 +60,15 @@ internal sealed class MovieRoleLedger
     /// Where a stream's alternative file goes, given the folder, the plain file name and the stream id. Null when
     /// the name is held by another stream's file.
     /// </param>
-    internal MovieRoleLedger(Func<string, int?> ownerOfFile, Func<string, string, int, string?> alternativePathFor)
+    /// <param name="onWriteFailure">Told of a file the ledger could not write, with the error; may be null.</param>
+    internal MovieRoleLedger(
+        Func<string, int?> ownerOfFile,
+        Func<string, string, int, string?> alternativePathFor,
+        Action<string, Exception>? onWriteFailure = null)
     {
         _ownerOfFile = ownerOfFile;
         _alternativePathFor = alternativePathFor;
+        _onWriteFailure = onWriteFailure;
     }
 
     /// <summary>
@@ -187,9 +193,86 @@ internal sealed class MovieRoleLedger
             {
                 SwapToLowestStreamId(slot, syncedFiles, claimedPaths, changes);
             }
+
+            foreach (var slot in _slots.Values.Where(s => s.Candidates.Count > 0).OrderBy(s => s.PrimaryPath, StringComparer.Ordinal).ToList())
+            {
+                HandOverToLowestCandidate(slot, syncedFiles, claimedPaths, changes);
+            }
         }
 
         return changes;
+    }
+
+    /// <summary>
+    /// Records a stream that was not written because another stream of this provider holds the
+    /// version label's file, with one stream kept per label. Settling hands it the file when it has
+    /// the lowest id still listed.
+    /// </summary>
+    /// <param name="primaryPath">The label's file the stream would write.</param>
+    /// <param name="streamId">The stream.</param>
+    /// <param name="url">The URL the file would hold for this stream.</param>
+    internal void RegisterCandidate(string primaryPath, int streamId, string url)
+    {
+        lock (_gate)
+        {
+            SlotFor(primaryPath).Candidates[streamId] = url;
+        }
+    }
+
+    // One stream per label: the lowest id among the streams that want the label's file and the one
+    // holding it, while that one is still listed, gets it. The file is rewritten in place, so the
+    // Jellyfin item stays the same; a rename would make it a new item.
+    private void HandOverToLowestCandidate(
+        Slot slot,
+        ConcurrentDictionary<string, byte> syncedFiles,
+        ConcurrentDictionary<string, byte> claimedPaths,
+        List<RoleChange> changes)
+    {
+        bool exists = File.Exists(slot.PrimaryPath);
+        int? owner = exists ? _ownerOfFile(slot.PrimaryPath) : null;
+        if ((exists && owner is null) || owner is < 0)
+        {
+            // A file that names no stream of this provider (another provider's, or a URL that is no
+            // Xtream movie): this provider's catalogue says nothing about it, so it stays.
+            return;
+        }
+
+        int winner = slot.Candidates.Keys.Min();
+        if (owner is int holder && _catalogue!.Contains(holder))
+        {
+            if (holder <= winner)
+            {
+                return;
+            }
+        }
+
+        // Written to a temp file and moved over the label's file, so a write that fails part way
+        // leaves the old file whole instead of empty; an empty file names no stream, and no later
+        // incremental run would touch it again. The candidate stays for the next run to retry
+        // (firestaerter3 and CodeRabbit on #207).
+        string temp = slot.PrimaryPath + ".handover";
+        try
+        {
+            File.WriteAllText(temp, slot.Candidates[winner]);
+            File.Move(temp, slot.PrimaryPath, overwrite: true);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            if (File.Exists(temp))
+            {
+                TryDelete(temp);
+            }
+
+            _onWriteFailure?.Invoke(slot.PrimaryPath, ex);
+            return;
+        }
+
+        syncedFiles.TryAdd(slot.PrimaryPath, 0);
+        claimedPaths.TryAdd(slot.PrimaryPath, 0);
+        slot.Candidates.Remove(winner);
+        slot.Holder = winner;
+        slot.HolderEstablished = true;
+        changes.Add(new RoleChange("handover", winner, slot.PrimaryPath, slot.PrimaryPath, owner));
     }
 
     /// <summary>
@@ -502,11 +585,14 @@ internal sealed class MovieRoleLedger
     /// <summary>
     /// One role change made by the ledger.
     /// </summary>
-    /// <param name="Kind">"takeover" (rewritten in place), "swap" or "promotion" (moved to a new name).</param>
+    /// <param name="Kind">
+    /// "takeover" or "handover" (rewritten in place), "swap" or "promotion" (moved to a new name).
+    /// </param>
     /// <param name="StreamId">The stream that holds the primary file now.</param>
     /// <param name="PrimaryPath">The primary file it holds now.</param>
-    /// <param name="PreviousPath">The alternative file it was moved from.</param>
-    internal readonly record struct RoleChange(string Kind, int StreamId, string PrimaryPath, string PreviousPath);
+    /// <param name="PreviousPath">The alternative file it was moved from; the primary itself for a handover.</param>
+    /// <param name="PreviousStreamId">For a handover, the stream the file named before, if any.</param>
+    internal readonly record struct RoleChange(string Kind, int StreamId, string PrimaryPath, string PreviousPath, int? PreviousStreamId = null);
 
     /// <summary>
     /// One movie file name that is a primary or would be one: who holds it and who waits.
@@ -525,6 +611,9 @@ internal sealed class MovieRoleLedger
 
         /// <summary>Gets the alternatives waiting on the primary, by stream id.</summary>
         public Dictionary<int, Alternative> Alternatives { get; } = new();
+
+        /// <summary>Gets the streams not written for this label's file, with their URLs, by stream id.</summary>
+        public Dictionary<int, string> Candidates { get; } = new();
     }
 
     /// <summary>
