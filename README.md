@@ -198,7 +198,7 @@ earlier sync wrote is removed, also with orphan cleanup off. If the kept stream 
 a stream with a lower id arrives, the label's file is rewritten for that stream in place, so Jellyfin
 keeps the same item. The version picker stays at one entry per label; the price is that no spare stream
 is left when the kept one stops working while the provider still lists it. It needs a language label,
-does not apply to Dispatcharr's per-provider files, and turning it on or off forces a full sync.
+has no effect with Dispatcharr mode on, and turning it on or off forces a full sync.
 
 ### Metadata Matching (Optional)
 

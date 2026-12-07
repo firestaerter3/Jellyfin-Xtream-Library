@@ -250,7 +250,9 @@ internal sealed class MovieRoleLedger
         // leaves the old file whole instead of empty; an empty file names no stream, and no later
         // incremental run would touch it again. The candidate stays for the next run to retry
         // (firestaerter3 and CodeRabbit on #207).
-        string temp = slot.PrimaryPath + ".handover";
+        // The temp name is short and fixed in length: the label's own name may already be at the
+        // 255-byte limit of a file name, and a suffix on it would fail on every retry.
+        string temp = HandoverTempPath(slot.PrimaryPath, winner);
         try
         {
             File.WriteAllText(temp, slot.Candidates[winner]);
@@ -261,6 +263,14 @@ internal sealed class MovieRoleLedger
             if (File.Exists(temp))
             {
                 TryDelete(temp);
+            }
+
+            // The old file stays for the retry. Its stream is no longer listed, so orphan cleanup
+            // would otherwise delete it in this same run, and the retry would create a new file,
+            // which Jellyfin sees as a new item.
+            if (File.Exists(slot.PrimaryPath))
+            {
+                syncedFiles.TryAdd(slot.PrimaryPath, 0);
             }
 
             _onWriteFailure?.Invoke(slot.PrimaryPath, ex);
@@ -548,6 +558,16 @@ internal sealed class MovieRoleLedger
 
         return slot;
     }
+
+    /// <summary>
+    /// The temporary file a handover writes before it moves the URL over the label's file: in the
+    /// same folder, so the move stays on one file system, and named by the stream, not the label.
+    /// </summary>
+    /// <param name="primaryPath">The label's file.</param>
+    /// <param name="streamId">The stream taking it over.</param>
+    /// <returns>The temporary path.</returns>
+    internal static string HandoverTempPath(string primaryPath, int streamId)
+        => Path.Combine(Path.GetDirectoryName(primaryPath) ?? string.Empty, $".handover-{streamId}.tmp");
 
     private static void TryDelete(string path)
     {

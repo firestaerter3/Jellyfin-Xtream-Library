@@ -1458,6 +1458,10 @@ public partial class StrmSyncService
         int moviesSkipped = 0;
         int nameCollisions = 0;
         int movieVersionsDropped = 0;
+
+        // Folders where a stream was dropped for its label, whose earlier files there are removed
+        // once the catalogue is known to be complete (see the settle step).
+        var droppedForLabel = new ConcurrentBag<(string MovieFolder, int StreamId)>();
         int errors = 0;
         int categoryFetchFailures = 0;
         int unmatchedCount = 0;
@@ -1714,8 +1718,8 @@ public partial class StrmSyncService
                 {
                     // A stream dropped for its label is unchanged here and never reaches the write
                     // path, but it still has to be a candidate, or the label's file would have no
-                    // one to go to when its holder leaves in an incremental run. Dispatcharr is left
-                    // out: whether a stream goes through it is only known once it is fetched.
+                    // one to go to when its holder leaves in an incremental run. Not in Dispatcharr
+                    // mode, where the setting has no effect (see the write path).
                     // Which target folders it is a candidate in is decided per folder, as it may be
                     // dropped in one and hold the label in another (firestaerter3 on #207).
                     (string VersionLabel, string Url)? candidate = null;
@@ -2021,11 +2025,12 @@ public partial class StrmSyncService
 
                     // A stream dropped for its label has no file to be found by, so it would fall back
                     // to its name on every later run, the very path that misplaced the 65. Its recorded
-                    // folder holds it instead, while that folder is still there (final review).
+                    // folder holds it instead, while that folder is still there (final review). This
+                    // holds with the setting off too: the run that turns it off brings the dropped
+                    // streams back, and still without a file to find them by (CodeRabbit on #207).
                     if (existingFolderName == null
                         && recordedPlacement is { FolderName.Length: > 0 }
                         && groupByTmdb
-                        && provider.OneStreamPerVersionLabel
                         && languageLabel != null)
                     {
                         foreach (var targetFolder in targetFolders)
@@ -2266,14 +2271,12 @@ public partial class StrmSyncService
 
                     // Build STRM URLs and filenames — Dispatcharr multi-stream or standard single-stream
                     var strmEntries = new List<(string StreamUrl, string StrmFileName)>();
-                    bool viaDispatcharr = false;
                     // A value that is not a uuid would go into the STRM URL as is; fall back to
                     // the Xtream URL instead.
                     if (enableDispatcharrMode &&
                         dispatcharrCache.TryGetValue(stream.StreamId, out var movieProviderInfo) &&
                         DispatcharrChannelMap.IsUuid(movieProviderInfo.Uuid))
                     {
-                        viaDispatcharr = true;
                         var providers = movieProviderInfo.Providers;
                         string uuid = movieProviderInfo.Uuid;
                         for (int i = 0; i < providers.Count; i++)
@@ -2301,12 +2304,18 @@ public partial class StrmSyncService
                     }
 
                     // One stream per version label (Mirco 16.11.): a second stream with this label is
-                    // not written, the lowest stream id keeps the file. Dispatcharr's per-provider
-                    // files carry their own labels and stay as they are.
+                    // not written, the lowest stream id keeps the file. Not in Dispatcharr mode at all:
+                    // whether a stream goes through Dispatcharr is only known once it is fetched, so an
+                    // incremental run could not tell which unchanged streams wait on a label, and a
+                    // label whose holder left would have no one to go to.
+                    // Only in a folder named by a TMDB id: that the streams are one film is then
+                    // established. Two films that share a title and have no id share a folder too,
+                    // and dropping one would lose a film, not a spare stream (CodeRabbit on #207).
                     bool oneStreamPerLabel = groupByTmdb
                         && provider.OneStreamPerVersionLabel
                         && languageLabel != null
-                        && !viaDispatcharr;
+                        && !enableDispatcharrMode
+                        && FolderIdentity.TryParseTmdbId(folderName, out _);
 
                     bool anyCreated = false;
                     bool anyUpdated = false;
@@ -2387,10 +2396,12 @@ public partial class StrmSyncService
                         if (versionDropped)
                         {
                             // Not written. A file this stream wrote before in this folder, typically
-                            // "… - DE - <id>.strm" from before the setting, goes now: orphan cleanup
-                            // may be off, and an unchanged run protects any file naming the stream.
+                            // "… - DE - <id>.strm" from before the setting, goes after the last batch:
+                            // orphan cleanup may be off, and an unchanged run protects any file naming
+                            // the stream. Not now, as the holder may turn out to be gone in a run that
+                            // cannot hand its file over.
                             roleLedger.RegisterCandidate(primaryPath, stream.StreamId, strmEntries[0].StreamUrl);
-                            RemoveSupersededStrm(movieFolder, stream.StreamId, [], claimedPaths, owners, supersededFiles);
+                            droppedForLabel.Add((movieFolder, stream.StreamId));
                             Interlocked.Increment(ref movieVersionsDropped);
                             continue;
                         }
@@ -2745,6 +2756,22 @@ public partial class StrmSyncService
             _logger.LogWarning(
                 "{Count} VOD categories could not be fetched, so no movie primary is handed over or promoted this sync: a stream that looks gone may only be in a category that failed",
                 categoryFetchFailures);
+        }
+
+        // The earlier files of streams dropped for their label. With the catalogue complete they go,
+        // and a label whose holder left is handed over below. A run that could not read every
+        // category hands nothing over, while orphan cleanup may still take the departed holder's
+        // file, so the dropped stream's file is kept until a complete run (CodeRabbit on #207).
+        foreach (var (droppedFolder, droppedStream) in droppedForLabel)
+        {
+            if (categoryFetchFailures == 0)
+            {
+                RemoveSupersededStrm(droppedFolder, droppedStream, [], claimedPaths, owners, supersededFiles);
+            }
+            else
+            {
+                ProtectOwnStrmFilesIn(droppedFolder, droppedStream, syncedFiles);
+            }
         }
 
         // Streams that wrote an alternative next to the primary of a stream the provider no longer
@@ -4895,7 +4922,9 @@ public partial class StrmSyncService
                 bool ownFileHere = streamFolders != null
                     && streamFolders.TryGetValue(targetFolder, out var onDisk)
                     && onDisk.ContainsKey(streamId);
-                if (candidate is { } wanted && !ownFileHere)
+                if (candidate is { } wanted
+                    && !ownFileHere
+                    && FolderIdentity.TryParseTmdbId(recordedMovie.FolderName, out _))
                 {
                     if (!Directory.Exists(recordedFolder))
                     {

@@ -889,6 +889,28 @@ public class StrmNameCollisionTests : IDisposable
         result.MovieVersionsDropped.Should().Be(1);
     }
 
+    // CodeRabbit on #207: two different films that share a title and have no TMDB id land in one folder.
+    // Nothing says they are one film, so the second is not dropped; it keeps its own file as before.
+    [Fact]
+    public async Task OneStreamPerLabel_AFolderWithoutATmdbId_KeepsBothStreams()
+    {
+        foreach (var id in new[] { 200, 300 })
+        {
+            _client.Setup(c => c.GetVodInfoAsync(It.IsAny<ConnectionInfo>(), id, It.IsAny<CancellationToken>()))
+                .ReturnsAsync(new VodInfoResponse { Info = new VodInfoDetails() });
+        }
+
+        _configure = p => p.OneStreamPerVersionLabel = true;
+        var result = await RunLanguageSyncAsync(
+            [(2, "NF - Action", [Movie(200, "Home (2020)")]), (3, "AMZ - Action", [Movie(300, "Home (2020)")])],
+            incremental: false).ConfigureAwait(true);
+
+        var folder = Directory.GetDirectories(Path.Combine(_libraryPath, "Movies")).Should().ContainSingle().Which;
+        Path.GetFileName(folder).Should().NotContain("tmdbid");
+        Directory.GetFiles(folder, "*.strm").Should().HaveCount(2);
+        result.MovieVersionsDropped.Should().Be(0);
+    }
+
     // The upgrade: a tree written with the setting off carries "- EN - 300.strm". Turning it on removes
     // that file even with orphan cleanup off, which is how the setting is meant to be used here.
     [Fact]
@@ -953,6 +975,36 @@ public class StrmNameCollisionTests : IDisposable
             Path.Combine($"The Film {i} (2024) [tmdbid-{42 + i}]", $"The Film {i} (2024) [tmdbid-{42 + i}] - DE.strm"),
             Path.Combine($"The Film {i} (2024) [tmdbid-{42 + i}]", $"The Film {i} (2024) [tmdbid-{42 + i}] - EN.strm"),
         }));
+    }
+
+    // CodeRabbit on #207: the setting is turned on in a run where the label's holder has left and a
+    // category fails. Nothing can be handed over, and cleanup takes the holder's file, so the dropped
+    // stream's own "- EN - 200" file must stay until a complete run, or the film has no EN at all.
+    [Fact]
+    public async Task OneStreamPerLabel_HolderLeavesWhileACategoryFails_TheDroppedStreamsFileStays()
+    {
+        foreach (var id in new[] { 100, 200 })
+        {
+            VodInfoWithTmdbId(id, "42");
+        }
+
+        var misc = (4, "X - Misc", new[] { Movie(900, "X - Misc (2001)") });
+        await RunLanguageSyncAsync(
+            [(2, "NF - Action", [Movie(100, "The Film (2024)")]), (3, "AMZ - Action", [Movie(200, "The Film (2024)")]), misc],
+            incremental: false,
+            cleanupOrphans: true).ConfigureAwait(true);
+        var folder = Path.Combine(_libraryPath, "Movies", "The Film (2024) [tmdbid-42]");
+        var alternative = Directory.GetFiles(folder, "*.strm").Should().ContainSingle(f => f.EndsWith(" - 200.strm", StringComparison.Ordinal)).Which;
+
+        _configure = p => p.OneStreamPerVersionLabel = true;
+        _failCategoryId = 4;
+        await RunLanguageSyncAsync(
+            [(2, "NF - Action", [Movie(400, "Other Film (2020)")]), (3, "AMZ - Action", [Movie(200, "The Film (2024)")]), misc],
+            incremental: false,
+            cleanupOrphans: true).ConfigureAwait(true);
+        _failCategoryId = null;
+
+        File.Exists(alternative).Should().BeTrue("the run could not hand the label over, so 200's own file is the film's only EN");
     }
 
     // The stream holding the label leaves. The next lowest takes the same file over, also in an
@@ -1086,6 +1138,40 @@ public class StrmNameCollisionTests : IDisposable
             incremental: false).ConfigureAwait(true);
 
         (await StreamIdOfAsync(mirrored ? b : a).ConfigureAwait(true)).Should().NotBe(300, "300 is a stream of the other film");
+    }
+
+    // CodeRabbit on #207: turning the setting off brings a dropped stream back as an alternative. It has
+    // no file to be found by, and when the provider then answers without a tmdb_id its name alone would
+    // put it in the namesake film's folder. Its recorded folder keeps it in its own film.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task OneStreamPerLabel_TurnedOff_ADroppedStreamGoesBackToItsRecordedFilm(bool mirrored)
+    {
+        VodInfoWithTmdbId(100, "345940");
+        VodInfoWithTmdbId(200, "615656");
+        VodInfoWithTmdbId(300, mirrored ? "345940" : "615656");
+        _configure = p => p.OneStreamPerVersionLabel = true;
+        StreamInfo[] Meg(params int[] ids) => ids.Select(id => Movie(id, "EN - The Meg")).ToArray();
+        await RunLanguageSyncAsync([(1, "NF - Action", Meg(100, 200, 300))], incremental: false).ConfigureAwait(true);
+        var own = Path.Combine(_libraryPath, "Movies", mirrored ? "The Meg [tmdbid-345940]" : "The Meg [tmdbid-615656]");
+        Directory.GetFiles(own, "*.strm").Should().ContainSingle("300 is dropped while the setting is on");
+
+        _configure = p => p.OneStreamPerVersionLabel = false;
+        _client.Setup(c => c.GetVodInfoAsync(It.IsAny<ConnectionInfo>(), 300, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new VodInfoResponse { Info = null });
+        await RunLanguageSyncAsync([(1, "NF - Action", Meg(100, 200, 300))], incremental: false).ConfigureAwait(true);
+
+        var filesOf300 = new List<string>();
+        foreach (var file in Directory.GetFiles(Path.Combine(_libraryPath, "Movies"), "*.strm", SearchOption.AllDirectories))
+        {
+            if (await StreamIdOfAsync(file).ConfigureAwait(true) == 300)
+            {
+                filesOf300.Add(file);
+            }
+        }
+
+        filesOf300.Should().ContainSingle().Which.Should().StartWith(own + Path.DirectorySeparatorChar);
     }
 
     // With cleanup on, the holder's file goes as an orphan in a run whose catalogue is incomplete, so no
@@ -1464,7 +1550,7 @@ public class StrmNameCollisionTests : IDisposable
     public void Settle_Candidates_AFailedHandoverWrite_LeavesTheLabelFileAsItWasAndRetries()
     {
         var primary = WriteMainStrm(Path.Combine(_libraryPath, "Film [tmdbid-1]", "Film [tmdbid-1] - EN.strm"), 50);
-        var blocker = Directory.CreateDirectory(primary + ".handover");
+        var blocker = Directory.CreateDirectory(MovieRoleLedger.HandoverTempPath(primary, 200));
         var failed = new List<string>();
         var ledger = new MovieRoleLedger(
             path => File.Exists(path) ? StrmSyncService.ParseMovieStreamId(File.ReadAllText(path)) : null,
@@ -1473,9 +1559,11 @@ public class StrmNameCollisionTests : IDisposable
         ledger.SetCatalogue([200], complete: true);
         ledger.RegisterCandidate(primary, 200, MainUrl(200));
 
-        ledger.SettleNewStreams(FileSet(), FileSet()).Should().BeEmpty();
+        var synced = FileSet();
+        ledger.SettleNewStreams(synced, FileSet()).Should().BeEmpty();
         File.ReadAllText(primary).Should().Be(MainUrl(50));
         failed.Should().Equal(primary);
+        synced.ContainsKey(primary).Should().BeTrue("orphan cleanup must not take the file the retry will rewrite in place");
 
         blocker.Delete();
         ledger.SettleNewStreams(FileSet(), FileSet()).Should().ContainSingle().Which.StreamId.Should().Be(200);
