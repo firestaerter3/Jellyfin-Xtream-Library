@@ -1461,7 +1461,7 @@ public partial class StrmSyncService
 
         // Folders where a stream was dropped for its label, whose earlier files there are removed
         // once the catalogue is known to be complete (see the settle step).
-        var droppedForLabel = new ConcurrentBag<(string MovieFolder, int StreamId)>();
+        var droppedForLabel = new ConcurrentBag<(string MovieFolder, int StreamId, string LabelPath)>();
         int errors = 0;
         int categoryFetchFailures = 0;
         int unmatchedCount = 0;
@@ -1755,7 +1755,7 @@ public partial class StrmSyncService
                 // missing until one (firestaerter3 on #207).
                 if (writeAgain.Count > 0)
                 {
-                    _logger.LogInformation("Incremental sync: writing {Count} unchanged movies again whose folder is gone", writeAgain.Count);
+                    _logger.LogInformation("Incremental sync: writing {Count} unchanged movies again (recorded folder gone, or a file left from before one stream per label)", writeAgain.Count);
                     batchMovies.AddRange(writeAgain);
                 }
 
@@ -2401,7 +2401,7 @@ public partial class StrmSyncService
                             // the stream. Not now, as the holder may turn out to be gone in a run that
                             // cannot hand its file over.
                             roleLedger.RegisterCandidate(primaryPath, stream.StreamId, strmEntries[0].StreamUrl);
-                            droppedForLabel.Add((movieFolder, stream.StreamId));
+                            droppedForLabel.Add((movieFolder, stream.StreamId, primaryPath));
                             Interlocked.Increment(ref movieVersionsDropped);
                             continue;
                         }
@@ -2758,19 +2758,25 @@ public partial class StrmSyncService
                 categoryFetchFailures);
         }
 
-        // The earlier files of streams dropped for their label. With the catalogue complete they go,
-        // and a label whose holder left is handed over below. A run that could not read every
-        // category hands nothing over, while orphan cleanup may still take the departed holder's
-        // file, so the dropped stream's file is kept until a complete run (CodeRabbit on #207).
-        foreach (var (droppedFolder, droppedStream) in droppedForLabel)
+        // The earlier files of streams dropped for their label, typically a file of a label the stream
+        // no longer has, which may free that label for another stream. With every category read they
+        // go before the handover below, so a freed label can be handed over in this run. The stream's
+        // own alternative of the label it waits on stays until after the handover (below).
+        if (categoryFetchFailures == 0)
         {
-            if (categoryFetchFailures == 0)
+            foreach (var (droppedFolder, droppedStream, labelPath) in droppedForLabel)
             {
-                RemoveSupersededStrm(droppedFolder, droppedStream, [], claimedPaths, owners, supersededFiles);
-            }
-            else
-            {
-                ProtectOwnStrmFilesIn(droppedFolder, droppedStream, syncedFiles);
+                string labelName = Path.GetFileName(labelPath);
+                RemoveSupersededStrm(
+                    droppedFolder,
+                    droppedStream,
+                    [
+                        Path.Combine(droppedFolder, AlternativeFileName(labelName, droppedStream)),
+                        Path.Combine(droppedFolder, AlternativeFileName(labelName, droppedStream, owners.AlternativeTag)),
+                    ],
+                    claimedPaths,
+                    owners,
+                    supersededFiles);
             }
         }
 
@@ -2814,6 +2820,28 @@ public partial class StrmSyncService
             {
                 moviesCreated--;
                 moviesUpdated++;
+            }
+        }
+
+        // A dropped stream's alternative of the label it waits on, typically "… - EN - <id>.strm" from
+        // before the setting. It goes once the label's file names a stream that is still listed, so
+        // the film keeps a playable file for that label; that stream may be the dropped one itself,
+        // when the handover gave it the label. That is known only after the handover above, and
+        // only with every category read: a run that could not hand the label over, or whose
+        // handover failed, keeps the stream's files, as orphan cleanup may take the departed
+        // holder's file (CodeRabbit on #207).
+        foreach (var (droppedFolder, droppedStream, labelPath) in droppedForLabel)
+        {
+            if (categoryFetchFailures == 0
+                && File.Exists(labelPath)
+                && owners.OwnerOf(ReadStrmUrl(labelPath)) is int labelHolder
+                && roleLedger.IsListed(labelHolder))
+            {
+                RemoveSupersededStrm(droppedFolder, droppedStream, [], claimedPaths, owners, supersededFiles);
+            }
+            else
+            {
+                ProtectOwnStrmFilesIn(droppedFolder, droppedStream, syncedFiles);
             }
         }
 
@@ -4831,8 +4859,9 @@ public partial class StrmSyncService
     /// not answer for (GitHub #171).
     /// </summary>
     /// <returns>
-    /// True when the stream is a candidate for a label's file whose recorded folder is gone, so it
-    /// has to go through the write path this run.
+    /// True when the stream has to go through the write path this run: it is a candidate for a
+    /// label's file whose recorded folder is gone, or it still has an alternative of a label another
+    /// stream holds.
     /// </returns>
     private static bool KeepExistingMovieFiles(
         string title,
@@ -4938,6 +4967,30 @@ public partial class StrmSyncService
                     if (free || (owners.OwnerOf(ReadStrmUrl(labelPath)) is int holder && holder >= 0 && holder != streamId))
                     {
                         roleLedger.RegisterCandidate(labelPath, streamId, wanted.Url);
+                    }
+                }
+                else if (candidate is { } kept
+                    && ownFileHere
+                    && FolderIdentity.TryParseTmdbId(recordedMovie.FolderName, out _)
+                    && Directory.Exists(recordedFolder))
+                {
+                    // The stream's file here is an alternative of a label another stream holds, or
+                    // that cleanup has since emptied, kept by a run that could not read every
+                    // category when the setting was turned on. Unchanged, the stream would keep it until a full sync; the write path
+                    // drops it again and removes the file once the label is safely held
+                    // (CodeRabbit on #207).
+                    string labelName = BuildMovieStrmFileName(recordedMovie.FolderName, kept.VersionLabel, provider.RegexRemovalPatterns);
+                    string labelPath = Path.Combine(recordedFolder, labelName);
+                    bool heldByAnother = File.Exists(labelPath)
+                        && owners.OwnerOf(ReadStrmUrl(labelPath)) is int labelHolder
+                        && labelHolder >= 0
+                        && labelHolder != streamId;
+                    if ((heldByAnother || !File.Exists(labelPath))
+                        && new[] { AlternativeFileName(labelName, streamId), AlternativeFileName(labelName, streamId, owners.AlternativeTag) }
+                            .Select(name => Path.Combine(recordedFolder, name))
+                            .Any(path => File.Exists(path) && owners.OwnerOf(ReadStrmUrl(path)) == streamId))
+                    {
+                        writeAgain = true;
                     }
                 }
             }
