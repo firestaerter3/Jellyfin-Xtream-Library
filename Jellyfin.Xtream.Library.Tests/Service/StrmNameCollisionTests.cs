@@ -1020,8 +1020,10 @@ public class StrmNameCollisionTests : IDisposable
     // CodeRabbit on #207: the setting is turned on in a run where a category fails, so 200's "- EN - 200"
     // is kept. The holder 100 stays listed. The next incremental run, complete, with 200 unchanged,
     // removes that file instead of leaving two EN entries until a full sync.
-    [Fact]
-    public async Task OneStreamPerLabel_TurnedOnWhileACategoryFails_TheNextIncrementalRunRemovesTheAlternative()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task OneStreamPerLabel_TurnedOnWhileACategoryFails_TheNextIncrementalRunRemovesTheAlternative(bool obsoleteTag)
     {
         foreach (var id in new[] { 100, 200 })
         {
@@ -1037,6 +1039,12 @@ public class StrmNameCollisionTests : IDisposable
         await RunLanguageSyncAsync(categories, incremental: false).ConfigureAwait(true);
         var folder = Path.Combine(_libraryPath, "Movies", "The Film (2024) [tmdbid-42]");
         var alternative = Directory.GetFiles(folder, "*.strm").Should().ContainSingle(f => f.EndsWith(" - 200.strm", StringComparison.Ordinal)).Which;
+        if (obsoleteTag)
+        {
+            var tagged = alternative[..^".strm".Length] + " - p2.strm";
+            File.Move(alternative, tagged);
+            alternative = tagged;
+        }
 
         _configure = p => p.OneStreamPerVersionLabel = true;
         _failCategoryId = 4;
@@ -1053,8 +1061,12 @@ public class StrmNameCollisionTests : IDisposable
     // CodeRabbit on #207: in a complete run the holder has left and the handover of its file fails.
     // The dropped stream's own "- EN - 200" file is then the film's only playable EN, so it stays until
     // a run hands the label over; that run removes it.
-    [Fact]
-    public async Task OneStreamPerLabel_HandoverFails_TheDroppedStreamsAlternativeStaysUntilItSucceeds()
+    // Also for an alternative under a provider tag the provider no longer has ("- p2", from when it shared
+    // its path with another provider).
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task OneStreamPerLabel_HandoverFails_TheDroppedStreamsAlternativeStaysUntilItSucceeds(bool obsoleteTag)
     {
         foreach (var id in new[] { 100, 200 })
         {
@@ -1069,6 +1081,12 @@ public class StrmNameCollisionTests : IDisposable
         var english = Path.Combine(folder, "The Film (2024) [tmdbid-42] - EN.strm");
         var alternative = Directory.GetFiles(folder, "*.strm").Should().ContainSingle(f => f.EndsWith(" - 200.strm", StringComparison.Ordinal)).Which;
         (await StreamIdOfAsync(english).ConfigureAwait(true)).Should().Be(100);
+        if (obsoleteTag)
+        {
+            var tagged = alternative[..^".strm".Length] + " - p2.strm";
+            File.Move(alternative, tagged);
+            alternative = tagged;
+        }
 
         (int Id, string Name, StreamInfo[] Streams)[] later =
             [(2, "NF - Action", [Movie(400, "Other Film (2020)")]), (3, "AMZ - Action", [Movie(200, "The Film (2024)")])];
@@ -1083,6 +1101,14 @@ public class StrmNameCollisionTests : IDisposable
 
         (await StreamIdOfAsync(english).ConfigureAwait(true)).Should().Be(200);
         File.Exists(alternative).Should().BeFalse("the label is handed over, so the alternative is superseded");
+
+        // The alternative could not be deleted then (here: put back). With 200 unchanged and holding the
+        // label, the next incremental run still removes it instead of leaving two EN entries.
+        File.WriteAllText(alternative, File.ReadAllText(english));
+        await RunLanguageSyncAsync(later, incremental: true, cleanupOrphans: false).ConfigureAwait(true);
+
+        File.Exists(alternative).Should().BeFalse();
+        (await StreamIdOfAsync(english).ConfigureAwait(true)).Should().Be(200);
     }
 
     // The stream holding the label leaves. The next lowest takes the same file over, also in an

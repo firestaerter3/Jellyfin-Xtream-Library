@@ -2766,14 +2766,10 @@ public partial class StrmSyncService
         {
             foreach (var (droppedFolder, droppedStream, labelPath) in droppedForLabel)
             {
-                string labelName = Path.GetFileName(labelPath);
                 RemoveSupersededStrm(
                     droppedFolder,
                     droppedStream,
-                    [
-                        Path.Combine(droppedFolder, AlternativeFileName(labelName, droppedStream)),
-                        Path.Combine(droppedFolder, AlternativeFileName(labelName, droppedStream, owners.AlternativeTag)),
-                    ],
+                    OwnAlternativesOfLabel(droppedFolder, Path.GetFileName(labelPath), droppedStream, owners),
                     claimedPaths,
                     owners,
                     supersededFiles);
@@ -4976,19 +4972,18 @@ public partial class StrmSyncService
                 {
                     // The stream's file here is an alternative of a label another stream holds, or
                     // that cleanup has since emptied, kept by a run that could not read every
-                    // category when the setting was turned on. Unchanged, the stream would keep it until a full sync; the write path
+                    // category when the setting was turned on. Any tag it was written under counts. Unchanged, the stream would keep it until a full sync; the write path
                     // drops it again and removes the file once the label is safely held
                     // (CodeRabbit on #207).
                     string labelName = BuildMovieStrmFileName(recordedMovie.FolderName, kept.VersionLabel, provider.RegexRemovalPatterns);
                     string labelPath = Path.Combine(recordedFolder, labelName);
-                    bool heldByAnother = File.Exists(labelPath)
-                        && owners.OwnerOf(ReadStrmUrl(labelPath)) is int labelHolder
-                        && labelHolder >= 0
-                        && labelHolder != streamId;
-                    if ((heldByAnother || !File.Exists(labelPath))
-                        && new[] { AlternativeFileName(labelName, streamId), AlternativeFileName(labelName, streamId, owners.AlternativeTag) }
-                            .Select(name => Path.Combine(recordedFolder, name))
-                            .Any(path => File.Exists(path) && owners.OwnerOf(ReadStrmUrl(path)) == streamId))
+                    // Also when the label's file is the stream's own already: a handover gave it
+                    // the label but the alternative could not be removed then. Not when another
+                    // provider holds the label; this provider's file is then a proper alternative.
+                    bool labelOfThisProvider = !File.Exists(labelPath)
+                        || (owners.OwnerOf(ReadStrmUrl(labelPath)) is int labelHolder && labelHolder >= 0);
+                    if (labelOfThisProvider
+                        && OwnAlternativesOfLabel(recordedFolder, labelName, streamId, owners).Count > 0)
                     {
                         writeAgain = true;
                     }
@@ -5340,6 +5335,39 @@ public partial class StrmSyncService
         return OwnedLegacyAlternative(movieFolder, primaryFileName, streamId, owners)
             ?? FindObsoleteTaggedStrm(movieFolder, primaryFileName, streamId, owners)
             ?? tagged;
+    }
+
+    /// <summary>
+    /// The alternative files of a label that are this stream's own: under the provider's current
+    /// tag, untagged from before tags, or under a tag the provider no longer has. Ownership is read
+    /// from each file's URL.
+    /// </summary>
+    /// <param name="movieFolder">The movie's folder.</param>
+    /// <param name="primaryFileName">The label's file name.</param>
+    /// <param name="streamId">The stream.</param>
+    /// <param name="owners">Tells whose stream a file's URL names and which tag the provider uses.</param>
+    /// <returns>The paths, possibly none.</returns>
+    private static List<string> OwnAlternativesOfLabel(string movieFolder, string primaryFileName, int streamId, StrmOwnerResolver owners)
+    {
+        var found = new List<string>();
+        if (!Directory.Exists(movieFolder))
+        {
+            return found;
+        }
+
+        foreach (var file in Directory.GetFiles(movieFolder, "*.strm"))
+        {
+            string name = Path.GetFileName(file);
+            bool alternativeName = string.Equals(name, AlternativeFileName(primaryFileName, streamId), StringComparison.OrdinalIgnoreCase)
+                || string.Equals(name, AlternativeFileName(primaryFileName, streamId, owners.AlternativeTag), StringComparison.OrdinalIgnoreCase)
+                || string.Equals(ObsoleteTaggedPrimaryName(name, streamId, owners.AlternativeTag), primaryFileName, StringComparison.OrdinalIgnoreCase);
+            if (alternativeName && owners.OwnerOf(ReadStrmUrl(file)) == streamId)
+            {
+                found.Add(file);
+            }
+        }
+
+        return found;
     }
 
     /// <summary>
