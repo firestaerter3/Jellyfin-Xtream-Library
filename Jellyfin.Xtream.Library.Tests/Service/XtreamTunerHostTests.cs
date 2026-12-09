@@ -1134,6 +1134,20 @@ public class XtreamTunerHostTests : IDisposable
         off.MediaStreams.Single(m => m.Type == MediaStreamType.Audio).Codec.Should().BeNull();
     }
 
+    [Fact]
+    public void ProbeStreams_IgnoresTheStatsAndLetsJellyfinProbe()
+    {
+        var stats = Stats("\"audio_codec\":\"aac\"");
+        var trusted = XtreamTunerHost.CreateMediaSourceInfo("xtream_1", "http://x/1.ts", stats, false, new PluginConfiguration(), NullLogger.Instance);
+        trusted.SupportsProbing.Should().BeFalse("by default the stats from Dispatcharr are used");
+
+        var probed = XtreamTunerHost.CreateMediaSourceInfo("xtream_1", "http://x/1.ts", stats, false,
+            new PluginConfiguration { LiveTvProbeStreams = true }, NullLogger.Instance);
+        probed.SupportsProbing.Should().BeTrue();
+        probed.MediaStreams.Should().NotContain(m => m.Type == MediaStreamType.Video && m.Codec != null,
+            "a codec from the stats can differ from the stream that is served");
+    }
+
     #endregion
 
     #region Startup warm-up (homelab-ops #550)

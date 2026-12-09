@@ -426,7 +426,11 @@ public class XtreamTunerHost : ITunerHost
         // Stats only with Stream Format TS. A source that skips the probe keeps the container named
         // here, and Dispatcharr serves MPEG-TS whatever the extension, so with HLS selected Jellyfin
         // would be told "hls" for a TS stream (homelab-ops #550). With probing it finds out itself.
-        bool hasStats = stats?.VideoCodec != null && !isHls;
+        // With LiveTvProbeStreams the stats are ignored and Jellyfin probes the stream itself. The
+        // stats can name another codec than the stream Dispatcharr serves (it falls back to another
+        // stream when a login is busy, or the stats are old): Jellyfin then copies an HEVC stream as
+        // H.264 and ffmpeg exits 234 (homelab-ops #1729).
+        bool hasStats = stats?.VideoCodec != null && !isHls && !config.LiveTvProbeStreams;
 
         var mediaSource = new MediaSourceInfo
         {

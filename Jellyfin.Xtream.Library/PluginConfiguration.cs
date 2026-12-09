@@ -265,6 +265,13 @@ public class PluginConfiguration : BasePluginConfiguration
     public bool LiveTvCopyAudio { get; set; }
 
     /// <summary>
+    /// Gets or sets a value indicating whether a native-tuner channel ignores Dispatcharr's stream
+    /// stats and lets Jellyfin probe the stream when it opens. Costs about a second at start, but
+    /// the codec is then the one actually served. Not on the settings page (homelab-ops #1729).
+    /// </summary>
+    public bool LiveTvProbeStreams { get; set; }
+
+    /// <summary>
     /// Gets or sets a value indicating whether a native-tuner channel played from Dispatcharr's own
     /// channel URL (no login in it) offers direct play, so a client that plays MPEG-TS itself skips
     /// ffmpeg and HLS. Not on the settings page; for measuring (homelab-ops #550).
