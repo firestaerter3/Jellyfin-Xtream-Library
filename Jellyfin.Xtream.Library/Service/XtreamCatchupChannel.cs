@@ -224,14 +224,18 @@ public class XtreamCatchupChannel : IChannel, IDisableMediaSourceDisplay, IRequi
     /// placeholder streams either: those exist on the live path to skip probing, and a finite file
     /// is cheap to probe properly.
     /// </para>
+    /// <para>
+    /// The source id is left empty on purpose. Jellyfin fills an empty id with the item's own
+    /// GUID, and its HLS route parses the id as a GUID. The programme id is not one, so using it
+    /// made every transcoded playback fail with a format error.
+    /// </para>
     /// </summary>
-    /// <param name="id">The programme's item id, reused as the source id.</param>
+    /// <param name="id">The programme's item id. Not used as the source id, see the remark.</param>
     /// <param name="url">The resolved timeshift URL.</param>
     /// <param name="reference">The decoded programme reference.</param>
     /// <returns>The media source.</returns>
     internal static MediaSourceInfo BuildMediaSource(string id, string url, CatchupItemRef reference) => new()
     {
-        Id = id,
         Path = url,
         Protocol = MediaProtocol.Http,
         Container = "mpegts",

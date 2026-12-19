@@ -59,9 +59,11 @@ public class CatchupMediaSourceTests
     }
 
     [Fact]
-    public void TheSourceIsIdentifiedByTheItemItBelongsTo()
+    public void TheSourceIdIsLeftEmptySoJellyfinGivesItAGuid()
     {
+        // Jellyfin fills an empty source id with the item's GUID. Its HLS route parses the id as
+        // a GUID, so the programme id ("xcu|...") must not be used here.
         XtreamCatchupChannel.BuildMediaSource("xcu|p|0|4711|1|2", "http://host/x.ts", OneHour)
-            .Id.Should().Be("xcu|p|0|4711|1|2");
+            .Id.Should().BeNullOrEmpty();
     }
 }
