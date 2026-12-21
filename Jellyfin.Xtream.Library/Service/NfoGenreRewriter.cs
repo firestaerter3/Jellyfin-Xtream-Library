@@ -153,7 +153,7 @@ public static class NfoGenreRewriter
                 }
 
                 result.Scanned++;
-                var outcome = ambiguous ? GenreRewriteOutcome.SkippedAmbiguousName : RewriteFile(path, element, genres, dryRun);
+                var outcome = ambiguous ? GenreRewriteOutcome.SkippedAmbiguousName : RewriteFile(path, element, genres, dryRun, cancellationToken);
                 result.Count(outcome);
                 if (outcome == GenreRewriteOutcome.Changed && result.ChangedFiles.Count < ChangedFilesListed)
                 {
@@ -172,8 +172,9 @@ public static class NfoGenreRewriter
     /// <param name="rootElement">The root element this plugin writes for it: <c>movie</c> or <c>tvshow</c>.</param>
     /// <param name="genres">The genre settings to apply.</param>
     /// <param name="dryRun">When true, decide but write nothing.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>What happened to the file.</returns>
-    internal static GenreRewriteOutcome RewriteFile(string path, string rootElement, GenreNormalizer genres, bool dryRun)
+    internal static GenreRewriteOutcome RewriteFile(string path, string rootElement, GenreNormalizer genres, bool dryRun, CancellationToken cancellationToken = default)
     {
         byte[] bytes;
         try
@@ -268,7 +269,7 @@ public static class NfoGenreRewriter
             }
         }
 
-        return Replace(path, bytes, hasBom, StrictUtf8.GetBytes(sb.ToString()));
+        return Replace(path, bytes, hasBom, StrictUtf8.GetBytes(sb.ToString()), cancellationToken: cancellationToken);
     }
 
     /// <summary>
@@ -280,8 +281,9 @@ public static class NfoGenreRewriter
     /// <param name="hasBom">Whether to start the new file with a UTF-8 byte order mark.</param>
     /// <param name="body">The new content, without byte order mark.</param>
     /// <param name="beforeMove">For tests: called between the comparison and the move.</param>
+    /// <param name="cancellationToken">Cancels the wait for the file's lock, and the move until it is made.</param>
     /// <returns>Changed, or why the file was left alone.</returns>
-    internal static GenreRewriteOutcome Replace(string path, byte[] original, bool hasBom, byte[] body, Action? beforeMove = null)
+    internal static GenreRewriteOutcome Replace(string path, byte[] original, bool hasBom, byte[] body, Action? beforeMove = null, CancellationToken cancellationToken = default)
     {
         // A fresh random name of fixed length (a long NFO name plus a suffix could pass the file
         // system's name limit), created with CreateNew: it never opens an existing file or a link
@@ -309,15 +311,20 @@ public static class NfoGenreRewriter
             // still overwritten, because .NET has no rename that only replaces a file holding
             // given bytes.
             bool moved = false;
-            NfoFileLock.Run(path, () =>
-            {
-                if (File.ReadAllBytes(path).AsSpan().SequenceEqual(original))
+            NfoFileLock.Run(
+                path,
+                () =>
                 {
-                    beforeMove?.Invoke();
-                    File.Move(tempPath, path, overwrite: true);
-                    moved = true;
-                }
-            });
+                    if (File.ReadAllBytes(path).AsSpan().SequenceEqual(original))
+                    {
+                        CopyUnixFileMode(path, tempPath);
+                        beforeMove?.Invoke();
+                        cancellationToken.ThrowIfCancellationRequested();
+                        File.Move(tempPath, path, overwrite: true);
+                        moved = true;
+                    }
+                },
+                cancellationToken);
 
             if (!moved)
             {
@@ -331,6 +338,31 @@ public static class NfoGenreRewriter
         {
             TryDelete(tempPath);
             return GenreRewriteOutcome.SkippedIoError;
+        }
+        catch (OperationCanceledException)
+        {
+            TryDelete(tempPath);
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Gives the new file the permissions of the one it replaces: the move puts the new file in
+    /// its place, so it would otherwise get the default ones. Only set when they differ, because a
+    /// network share with fixed permissions can refuse the call. The owner cannot be kept without
+    /// extra rights. Nothing to do on Windows.
+    /// </summary>
+    private static void CopyUnixFileMode(string from, string to)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        var mode = File.GetUnixFileMode(from);
+        if (File.GetUnixFileMode(to) != mode)
+        {
+            File.SetUnixFileMode(to, mode);
         }
     }
 

@@ -5880,7 +5880,7 @@ public partial class StrmSyncService
     {
         if (path.EndsWith(".nfo", StringComparison.OrdinalIgnoreCase))
         {
-            NfoFileLock.Run(path, () => File.Delete(path));
+            NfoFileLock.Run(path, () => File.Delete(path), CancellationToken.None);
         }
         else
         {

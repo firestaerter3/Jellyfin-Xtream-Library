@@ -453,6 +453,66 @@ public class NfoGenreRewriterTests : IDisposable
         Directory.GetFiles(folder, "*.genres.tmp").Should().BeEmpty();
     }
 
+    [Fact]
+    public async Task RewriteFile_CancelledWhileWaitingForTheLock_StopsWithoutWaitingAndLeavesTheFile()
+    {
+        var path = await WriteMovieAsync("Movie A (2001)", genre: "Komödie", tmdbId: null);
+        var folder = Path.GetDirectoryName(path)!;
+        var before = await File.ReadAllBytesAsync(path);
+        using var cts = new CancellationTokenSource();
+
+        await NfoFileLock.RunAsync(
+            path,
+            async () =>
+            {
+                var rewrite = Task.Run(() => NfoGenreRewriter.RewriteFile(path, "movie", English(), dryRun: false, cts.Token));
+                await WaitUntilAsync(() => rewrite.IsCompleted || Directory.GetFiles(folder, "*.genres.tmp").Length > 0);
+                await cts.CancelAsync();
+
+                // The lock is still held here. The delay only ends a hang.
+                (await Task.WhenAny(rewrite, Task.Delay(TimeSpan.FromSeconds(20)))).Should().BeSameAs(rewrite, "it stops waiting when cancelled");
+                await FluentActions.Awaiting(() => rewrite).Should().ThrowAsync<OperationCanceledException>();
+            },
+            CancellationToken.None);
+
+        (await File.ReadAllBytesAsync(path)).Should().Equal(before);
+        Directory.GetFiles(folder, "*.genres.tmp").Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task Replace_CancelledJustBeforeTheMove_LeavesTheFileAndNoTemporaryFile()
+    {
+        var path = await WriteMovieAsync("Movie A (2001)", genre: "Komödie", tmdbId: null);
+        var before = await File.ReadAllBytesAsync(path);
+        using var cts = new CancellationTokenSource();
+
+        var replace = () => NfoGenreRewriter.Replace(path, before, false, Encoding.UTF8.GetBytes("rewritten"), beforeMove: cts.Cancel, cancellationToken: cts.Token);
+
+        replace.Should().Throw<OperationCanceledException>();
+        (await File.ReadAllBytesAsync(path)).Should().Equal(before);
+        Directory.GetFiles(Path.GetDirectoryName(path)!, "*.genres.tmp").Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData(UnixFileMode.UserRead | UnixFileMode.UserWrite)]
+    [InlineData(UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead | UnixFileMode.GroupWrite)]
+    [InlineData(UnixFileMode.UserRead | UnixFileMode.GroupRead | UnixFileMode.OtherRead)]
+    public async Task RewriteFile_KeepsTheFileMode(UnixFileMode mode)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        var path = await WriteMovieAsync("Movie A (2001)", genre: "Komödie", tmdbId: null);
+        File.SetUnixFileMode(path, mode);
+
+        NfoGenreRewriter.RewriteFile(path, "movie", English(), dryRun: false).Should().Be(GenreRewriteOutcome.Changed);
+
+        Genres(await File.ReadAllBytesAsync(path)).Should().Equal("Comedy");
+        File.GetUnixFileMode(path).Should().Be(mode);
+    }
+
     [Theory]
     [InlineData("movie")]
     [InlineData("show")]
