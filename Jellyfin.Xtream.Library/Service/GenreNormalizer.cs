@@ -194,7 +194,9 @@ public sealed class GenreNormalizer
                 continue;
             }
 
-            foreach (var name in Map(value))
+            var mapped = new List<string>();
+            Resolve(value, mapped, new HashSet<string>(StringComparer.Ordinal));
+            foreach (var name in mapped)
             {
                 if (seen.Add(MatchKey(name)))
                 {
@@ -311,20 +313,42 @@ public sealed class GenreNormalizer
         return map;
     }
 
-    private string[] Map(string value)
+    /// <summary>
+    /// Maps one name. A custom target, or the table's name, that has a custom mapping of its own
+    /// is followed in turn, so what comes out maps to itself: applying the rules to their own
+    /// output changes nothing, which is what makes rewriting existing NFOs safe to repeat. A loop
+    /// of custom mappings stops at the first name it would visit twice, and keeps that name.
+    /// </summary>
+    private void Resolve(string value, List<string> output, HashSet<string> visited)
     {
-        string key = MatchKey(value);
-        if (_custom.TryGetValue(key, out var targets))
+        string matchKey = MatchKey(value);
+        if (_custom.TryGetValue(matchKey, out var targets) && visited.Add(matchKey))
         {
-            return targets;
+            foreach (var target in targets)
+            {
+                Resolve(target, output, new HashSet<string>(visited, StringComparer.Ordinal));
+            }
+
+            return;
         }
 
-        if (_language is not null && Aliases.TryGetValue(key, out var entry))
+        if (_language is not null && Aliases.TryGetValue(matchKey, out var entry))
         {
-            return new[] { entry.NameIn(_language) };
+            string name = entry.NameIn(_language);
+            string nameKey = MatchKey(name);
+            if (!string.Equals(nameKey, matchKey, StringComparison.Ordinal)
+                && _custom.ContainsKey(nameKey)
+                && !visited.Contains(nameKey))
+            {
+                Resolve(name, output, visited);
+                return;
+            }
+
+            output.Add(name);
+            return;
         }
 
-        return new[] { value };
+        output.Add(value);
     }
 
     private sealed class GenreEntry

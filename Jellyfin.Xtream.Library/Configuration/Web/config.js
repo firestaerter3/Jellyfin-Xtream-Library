@@ -2396,6 +2396,66 @@ var XtreamLibraryConfig = (function () {
         });
     },
 
+    // One line of counts for the genre rewrite. Skip reasons come from the server's enum names.
+    genreRewriteSummary: function (data) {
+        var parts = [
+            (data.DryRun ? 'Dry run: ' : '') + 'scanned ' + (data.Scanned || 0),
+            (data.DryRun ? 'would change ' : 'changed ') + (data.Changed || 0),
+            'unchanged ' + (data.Unchanged || 0)
+        ];
+        var skipped = data.Skipped || {};
+        Object.keys(skipped).sort().forEach(function (reason) {
+            parts.push('skipped (' + reason.replace(/^Skipped/, '') + ') ' + skipped[reason]);
+        });
+        if (data.StoppedAtLimit) {
+            parts.push('stopped at the limit');
+        }
+        if (data.StoppedForSync) {
+            parts.push('stopped because a sync started');
+        }
+        return parts.join(', ') + '.';
+    },
+
+    rewriteGenres: function () {
+        var statusSpan = document.getElementById('genreRewriteStatus');
+        var dryRun = document.getElementById('chkGenreRewriteDryRun').checked;
+        var limit = parseInt(document.getElementById('txtGenreRewriteLimit').value, 10);
+        if (Number.isNaN(limit) || limit < 0) {
+            limit = 0;
+        }
+        var scope = document.getElementById('selGenreRewriteScope').value || 'All';
+        if (!dryRun && !window.confirm('Rewrite the genre lines of existing NFO files with the saved genre settings?'
+            + (limit > 0 ? ' At most ' + limit + ' files are changed.' : ''))) {
+            return;
+        }
+        statusSpan.innerHTML = '<span style="color: orange;">Working...</span>';
+        var query = 'dryRun=' + dryRun + '&limit=' + limit + '&scope=' + encodeURIComponent(scope);
+        fetch(ApiClient.getUrl('XtreamLibrary/RewriteGenres') + '?' + query, {
+            method: 'POST',
+            headers: {
+                'Authorization': 'MediaBrowser Token=' + ApiClient.accessToken()
+            }
+        }).then(function (response) {
+            return response.json().then(function (data) {
+                return { ok: response.ok, data: data };
+            });
+        }).then(function (r) {
+            if (r.ok) {
+                var files = (r.data.ChangedFiles || []).length > 0
+                    ? '<br>' + r.data.ChangedFiles.map(XtreamLibraryConfig.escapeHtml).join('<br>')
+                    : '';
+                statusSpan.innerHTML = '<span style="color: green;">'
+                    + XtreamLibraryConfig.escapeHtml(XtreamLibraryConfig.genreRewriteSummary(r.data)) + '</span>' + files;
+            } else {
+                statusSpan.innerHTML = '<span style="color: red;">'
+                    + XtreamLibraryConfig.escapeHtml((r.data && r.data.Message) || 'Failed.') + '</span>';
+            }
+        }).catch(function (error) {
+            console.error('RewriteGenres error:', error);
+            statusSpan.innerHTML = '<span style="color: red;">Failed: ' + XtreamLibraryConfig.escapeHtml(error.message || 'Check console for details') + '</span>';
+        });
+    },
+
     // Built from the saved provider, because that is what the server deletes: the folder under
     // the saved LibraryPath. The form may hold an edit that has not been saved yet.
     cleanConfirmMessage: function (folder, saved) {
@@ -3117,6 +3177,14 @@ function initXtreamLibraryConfig() {
         btnClearMetadataCache.addEventListener('click', function (e) {
             e.preventDefault();
             XtreamLibraryConfig.clearMetadataCache();
+        });
+    }
+
+    var btnRewriteGenres = document.getElementById('btnRewriteGenres');
+    if (btnRewriteGenres) {
+        btnRewriteGenres.addEventListener('click', function (e) {
+            e.preventDefault();
+            XtreamLibraryConfig.rewriteGenres();
         });
     }
 

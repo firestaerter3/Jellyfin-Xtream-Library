@@ -228,6 +228,39 @@ public class GenreNormalizerTests : IDisposable
     }
 
     [Fact]
+    public void CustomMappings_ApplyToTheTablesOutputToo()
+    {
+        // Otherwise applying the rules to their own output would change it again.
+        GenreNormalizer.Create("nl", "Komedie=Cabaret", false)!.Normalize("Comedy").Should().Equal("Cabaret");
+    }
+
+    [Fact]
+    public void CustomMappings_ChainsAreFollowed()
+    {
+        var normalizer = GenreNormalizer.Create(null, "A1=B1\nB1=C1", false)!;
+        normalizer.Normalize("A1").Should().Equal("C1");
+        normalizer.Normalize("C1").Should().Equal("C1");
+    }
+
+    [Fact]
+    public void CustomMappings_ALoopStopsAndMapsItsOwnOutputToItself()
+    {
+        var normalizer = GenreNormalizer.Create(null, "A1=B1\nB1=A1", false)!;
+        var first = normalizer.Normalize("A1");
+        normalizer.Normalize(string.Join(",", first)).Should().Equal(first);
+    }
+
+    [Theory]
+    [InlineData("en", "Comédie, Azione, Mockumentary, Sci fi, Kinder")]
+    [InlineData("nl", "Comédie, Azione, Mockumentary, Sci fi, Kinder")]
+    public void Normalize_OutputMapsToItself(string language, string genre)
+    {
+        var normalizer = GenreNormalizer.Create(language, "Mockumentary=Comedy, Documentary\nUnwanted=", false)!;
+        var first = normalizer.Normalize(genre);
+        normalizer.Normalize(string.Join(",", first)).Should().Equal(first);
+    }
+
+    [Fact]
     public void SymbolOnlyNames_AreKeptAndCanBeMapped()
     {
         GenreNormalizer.Create("en", "Favorites=\u2b50\n\u2605=Drama", false)!

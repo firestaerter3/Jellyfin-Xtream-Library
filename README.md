@@ -229,8 +229,14 @@ and with all three off the NFO files are written exactly as before.
   its metadata providers can set the genres. Items without a TMDb id keep the provider's genres, with
   the two settings above applied.
 
-These settings apply to NFO files the sync writes from now on, which is when it creates a movie or
-series. The NFO of an item that already exists is not rewritten.
+The sync writes an NFO only when it creates a movie or series, so these settings reach existing
+items only through **Rewrite Genres** in the same section. It applies the saved settings to the
+movie and series NFOs this plugin wrote earlier and changes only their genre lines. Files that do
+not start the way this plugin writes them, or cannot be read, are skipped and counted. Each file is
+replaced through a temporary file, so a failure never leaves a half-written NFO, and a second run
+changes nothing. It defaults to a dry run, can stop after a given number of changed files, and
+refuses to run during a sync. Jellyfin reads the new genres at its next refresh of those items;
+with the TMDb option on, that refresh has to replace all metadata for TMDb to fill them in.
 
 ### Live TV Setup
 
@@ -308,6 +314,7 @@ Once enabled, go to **Dashboard → Live TV** in Jellyfin — the Xtream Library
 | `/XtreamLibrary/CleanMovies` | POST | Delete all Movies library content |
 | `/XtreamLibrary/CleanSeries` | POST | Delete all Series library content |
 | `/XtreamLibrary/ClearMetadataCache` | POST | Clear metadata lookup cache |
+| `/XtreamLibrary/RewriteGenres` | POST | Apply the genre settings to existing NFOs (`?dryRun=true&limit=0&scope=All`) |
 | `/XtreamLibrary/LiveTv/RefreshCache` | POST | Refresh Live TV M3U/EPG cache |
 | `/XtreamLibrary/LiveTv.m3u` | GET | M3U playlist (no auth; only with Publish Playlists on) |
 | `/XtreamLibrary/Epg.xml` | GET | XMLTV EPG data (no auth) |

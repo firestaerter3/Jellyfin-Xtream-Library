@@ -535,7 +535,7 @@ public static class NfoWriter
         return null;
     }
 
-    private static string EscapeXml(string? text)
+    internal static string EscapeXml(string? text)
     {
         if (string.IsNullOrEmpty(text))
         {

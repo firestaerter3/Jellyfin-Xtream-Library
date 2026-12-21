@@ -1,0 +1,332 @@
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU General Public License for more details.
+
+// You should have received a copy of the GNU General Public License
+// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Xml.Linq;
+using FluentAssertions;
+using Jellyfin.Xtream.Library.Service;
+using Xunit;
+
+namespace Jellyfin.Xtream.Library.Tests.Service;
+
+public class NfoGenreRewriterTests : IDisposable
+{
+    private readonly string _root;
+
+    public NfoGenreRewriterTests()
+    {
+        _root = Path.Combine(Path.GetTempPath(), Path.GetRandomFileName());
+        Directory.CreateDirectory(_root);
+    }
+
+    public void Dispose()
+    {
+        if (Directory.Exists(_root))
+        {
+            Directory.Delete(_root, recursive: true);
+        }
+
+        GC.SuppressFinalize(this);
+    }
+
+    #region One file
+
+    [Fact]
+    public async Task RewriteFile_ChangesOnlyTheGenreLines()
+    {
+        var path = await WriteMovieAsync("Movie A (2001)", genre: "Komödie, Azione", tmdbId: null, plot: "A plot & more");
+        var before = await File.ReadAllBytesAsync(path);
+
+        var outcome = NfoGenreRewriter.RewriteFile(path, "movie", English(), dryRun: false);
+
+        outcome.Should().Be(GenreRewriteOutcome.Changed);
+        var after = await File.ReadAllBytesAsync(path);
+        Genres(after).Should().Equal("Comedy", "Action");
+        WithoutGenreLines(after).Should().Be(WithoutGenreLines(before));
+        after.Take(3).Should().Equal(before.Take(3), "the byte order mark the writer put there stays");
+    }
+
+    [Fact]
+    public async Task RewriteFile_SecondRunChangesNothing()
+    {
+        var path = await WriteMovieAsync("Movie A (2001)", genre: "Komödie, Comedy, Drame", tmdbId: null);
+        NfoGenreRewriter.RewriteFile(path, "movie", English(), dryRun: false).Should().Be(GenreRewriteOutcome.Changed);
+        var afterFirst = await File.ReadAllBytesAsync(path);
+
+        NfoGenreRewriter.RewriteFile(path, "movie", English(), dryRun: false).Should().Be(GenreRewriteOutcome.Unchanged);
+
+        (await File.ReadAllBytesAsync(path)).Should().Equal(afterFirst);
+    }
+
+    [Fact]
+    public async Task RewriteFile_SecondRunChangesNothing_WhenACustomMappingRenamesATableName()
+    {
+        // The table turns Comedy into Komedie, and the user maps Komedie on. Without following
+        // that, the first run writes Komedie and the second run changes it again.
+        var genres = GenreNormalizer.Create("nl", "Komedie=Cabaret", false)!;
+        var path = await WriteMovieAsync("Movie A (2001)", genre: "Comedy", tmdbId: null);
+
+        NfoGenreRewriter.RewriteFile(path, "movie", genres, dryRun: false).Should().Be(GenreRewriteOutcome.Changed);
+        Genres(await File.ReadAllBytesAsync(path)).Should().Equal("Cabaret");
+        NfoGenreRewriter.RewriteFile(path, "movie", genres, dryRun: false).Should().Be(GenreRewriteOutcome.Unchanged);
+    }
+
+    [Fact]
+    public async Task RewriteFile_TmdbOption_RemovesGenresWhenTheNfoHasAUsableTmdbId()
+    {
+        var path = await WriteMovieAsync("Movie A (2001)", genre: "Drama, Komödie", tmdbId: 603);
+        var genres = GenreNormalizer.Create("en", null, true)!;
+
+        NfoGenreRewriter.RewriteFile(path, "movie", genres, dryRun: false).Should().Be(GenreRewriteOutcome.Changed);
+
+        var doc = XDocument.Parse(Text(await File.ReadAllBytesAsync(path)));
+        doc.Root!.Elements("genre").Should().BeEmpty();
+        doc.Root!.Element("uniqueid")!.Value.Should().Be("603");
+        doc.Root!.Element("title")!.Value.Should().Be("Movie A (2001)");
+    }
+
+    [Fact]
+    public async Task RewriteFile_TmdbOption_KeepsMappedGenresWhenTheNfoIdIsZero()
+    {
+        var path = await WriteMovieAsync("Movie A (2001)", genre: "Drama, Komödie", tmdbId: 0);
+        var genres = GenreNormalizer.Create("en", null, true)!;
+
+        NfoGenreRewriter.RewriteFile(path, "movie", genres, dryRun: false).Should().Be(GenreRewriteOutcome.Changed);
+
+        Genres(await File.ReadAllBytesAsync(path)).Should().Equal("Drama", "Comedy");
+    }
+
+    [Fact]
+    public async Task RewriteFile_DryRun_ReportsTheChangeButWritesNothing()
+    {
+        var path = await WriteMovieAsync("Movie A (2001)", genre: "Komödie", tmdbId: null);
+        var before = await File.ReadAllBytesAsync(path);
+
+        NfoGenreRewriter.RewriteFile(path, "movie", English(), dryRun: true).Should().Be(GenreRewriteOutcome.Changed);
+
+        (await File.ReadAllBytesAsync(path)).Should().Equal(before);
+    }
+
+    [Fact]
+    public async Task RewriteFile_FileNotWrittenByThePlugin_IsSkippedUntouched()
+    {
+        var path = Path.Combine(_root, "other.nfo");
+        var content = "<?xml version=\"1.0\" encoding=\"utf-8\" standalone=\"yes\"?>\n<movie>\n  <genre>Komödie</genre>\n</movie>\n";
+        await File.WriteAllTextAsync(path, content);
+
+        NfoGenreRewriter.RewriteFile(path, "movie", English(), dryRun: false).Should().Be(GenreRewriteOutcome.SkippedNotOurs);
+
+        (await File.ReadAllTextAsync(path)).Should().Be(content);
+    }
+
+    [Fact]
+    public async Task RewriteFile_WrongRootElement_IsSkippedUntouched()
+    {
+        var path = await WriteMovieAsync("Movie A (2001)", genre: "Komödie", tmdbId: null);
+        var before = await File.ReadAllBytesAsync(path);
+
+        NfoGenreRewriter.RewriteFile(path, "tvshow", English(), dryRun: false).Should().Be(GenreRewriteOutcome.SkippedNotOurs);
+
+        (await File.ReadAllBytesAsync(path)).Should().Equal(before);
+    }
+
+    [Fact]
+    public async Task RewriteFile_BrokenXml_IsSkippedUntouched()
+    {
+        var path = Path.Combine(_root, "broken.nfo");
+        var content = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<movie>\n  <genre>Komödie</genre>\n";
+        await File.WriteAllTextAsync(path, content);
+
+        NfoGenreRewriter.RewriteFile(path, "movie", English(), dryRun: false).Should().Be(GenreRewriteOutcome.SkippedUnreadable);
+
+        (await File.ReadAllTextAsync(path)).Should().Be(content);
+    }
+
+    [Fact]
+    public async Task RewriteFile_InvalidUtf8_IsSkippedUntouched()
+    {
+        var path = Path.Combine(_root, "bytes.nfo");
+        var head = Encoding.UTF8.GetBytes("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<movie>\n  <genre>Kom");
+        var bytes = head.Concat(new byte[] { 0xFF, 0xFE }).Concat(Encoding.UTF8.GetBytes("die</genre>\n</movie>\n")).ToArray();
+        await File.WriteAllBytesAsync(path, bytes);
+
+        NfoGenreRewriter.RewriteFile(path, "movie", English(), dryRun: false).Should().Be(GenreRewriteOutcome.SkippedUnreadable);
+
+        (await File.ReadAllBytesAsync(path)).Should().Equal(bytes);
+    }
+
+    [Fact]
+    public async Task RewriteFile_GenresNotOnLinesOfTheirOwn_IsSkippedUntouched()
+    {
+        var path = Path.Combine(_root, "layout.nfo");
+        var content = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<movie>\n  <genre>Komödie</genre><genre>Azione</genre>\n</movie>\n";
+        await File.WriteAllTextAsync(path, content);
+
+        NfoGenreRewriter.RewriteFile(path, "movie", English(), dryRun: false).Should().Be(GenreRewriteOutcome.SkippedUnexpectedLayout);
+
+        (await File.ReadAllTextAsync(path)).Should().Be(content);
+    }
+
+    [Fact]
+    public async Task RewriteFile_LeavesNoTemporaryFile()
+    {
+        var path = await WriteMovieAsync("Movie A (2001)", genre: "Komödie", tmdbId: null);
+
+        NfoGenreRewriter.RewriteFile(path, "movie", English(), dryRun: false);
+
+        Directory.GetFiles(Path.GetDirectoryName(path)!).Select(Path.GetFileName)
+            .Should().BeEquivalentTo(new[] { "Movie A (2001).nfo", "Movie A (2001).strm" });
+    }
+
+    #endregion
+
+    #region Library walk
+
+    [Fact]
+    public async Task Rewrite_CountsAndOnlyTouchesNfosThePluginOwns()
+    {
+        await WriteMovieAsync("Movie A (2001)", genre: "Komödie", tmdbId: null);
+        await WriteMovieAsync("Movie B (2002)", genre: "Drama", tmdbId: null);
+        var noStrm = await WriteMovieAsync("Movie C (2003)", genre: "Komödie", tmdbId: null, withStrm: false);
+        var noStrmBefore = await File.ReadAllBytesAsync(noStrm);
+        var show = await WriteShowAsync("Show A (2010)", genre: "Komödie, Azione");
+        var episodeNfo = Path.Combine(Path.GetDirectoryName(show)!, "Season 1", "Show A S01E01.nfo");
+        Directory.CreateDirectory(Path.GetDirectoryName(episodeNfo)!);
+        await File.WriteAllTextAsync(episodeNfo, "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<episodedetails>\n</episodedetails>\n");
+        var userNfoDir = Path.Combine(_root, "Movies", "Movie D (2004)");
+        Directory.CreateDirectory(userNfoDir);
+        await File.WriteAllTextAsync(Path.Combine(userNfoDir, "Movie D (2004).strm"), "http://example.invalid/1");
+        await File.WriteAllTextAsync(Path.Combine(userNfoDir, "Movie D (2004).nfo"), "<movie><genre>Komödie</genre></movie>");
+
+        var result = Run(GenreRewriteScope.All, dryRun: false, limit: 0);
+
+        result.Scanned.Should().Be(4, "movies A, B, D and the show; not the folder without a STRM, not the episode NFO");
+        result.Changed.Should().Be(2);
+        result.Unchanged.Should().Be(1);
+        result.Skipped.Should().BeEquivalentTo(new Dictionary<string, int> { ["SkippedNotOurs"] = 1 });
+        result.ChangedFiles.Should().BeEquivalentTo(new[]
+        {
+            Path.Combine("Movies", "Movie A (2001)", "Movie A (2001).nfo"),
+            Path.Combine("Series", "Show A (2010)", "tvshow.nfo"),
+        });
+        Genres(await File.ReadAllBytesAsync(show)).Should().Equal("Comedy", "Action");
+        (await File.ReadAllBytesAsync(noStrm)).Should().Equal(noStrmBefore);
+    }
+
+    [Fact]
+    public async Task Rewrite_Limit_StopsAfterThatManyChanges()
+    {
+        var a = await WriteMovieAsync("Movie A (2001)", genre: "Komödie", tmdbId: null);
+        var b = await WriteMovieAsync("Movie B (2002)", genre: "Komödie", tmdbId: null);
+        var bBefore = await File.ReadAllBytesAsync(b);
+
+        var result = Run(GenreRewriteScope.Movies, dryRun: false, limit: 1);
+
+        result.Changed.Should().Be(1);
+        result.StoppedAtLimit.Should().BeTrue();
+        Genres(await File.ReadAllBytesAsync(a)).Should().Equal("Comedy");
+        (await File.ReadAllBytesAsync(b)).Should().Equal(bBefore);
+    }
+
+    [Fact]
+    public async Task Rewrite_Scope_SeriesLeavesMoviesAlone()
+    {
+        var movie = await WriteMovieAsync("Movie A (2001)", genre: "Komödie", tmdbId: null);
+        var movieBefore = await File.ReadAllBytesAsync(movie);
+        await WriteShowAsync("Show A (2010)", genre: "Komödie");
+
+        var result = Run(GenreRewriteScope.Series, dryRun: false, limit: 0);
+
+        result.Scanned.Should().Be(1);
+        result.Changed.Should().Be(1);
+        (await File.ReadAllBytesAsync(movie)).Should().Equal(movieBefore);
+    }
+
+    [Fact]
+    public async Task Rewrite_DryRun_CountsButWritesNothing()
+    {
+        var a = await WriteMovieAsync("Movie A (2001)", genre: "Komödie", tmdbId: null);
+        var before = await File.ReadAllBytesAsync(a);
+
+        var result = Run(GenreRewriteScope.All, dryRun: true, limit: 0);
+
+        result.DryRun.Should().BeTrue();
+        result.Changed.Should().Be(1);
+        (await File.ReadAllBytesAsync(a)).Should().Equal(before);
+    }
+
+    [Fact]
+    public async Task Rewrite_StopsWhenASyncStarts()
+    {
+        var a = await WriteMovieAsync("Movie A (2001)", genre: "Komödie", tmdbId: null);
+        var before = await File.ReadAllBytesAsync(a);
+
+        var result = NfoGenreRewriter.Rewrite(new[] { _root }, English(), GenreRewriteScope.All, false, 0, () => true, CancellationToken.None);
+
+        result.StoppedForSync.Should().BeTrue();
+        result.Scanned.Should().Be(0);
+        (await File.ReadAllBytesAsync(a)).Should().Equal(before);
+    }
+
+    [Fact]
+    public async Task Rewrite_SameLibraryPathTwice_IsWalkedOnce()
+    {
+        await WriteMovieAsync("Movie A (2001)", genre: "Komödie", tmdbId: null);
+
+        var result = NfoGenreRewriter.Rewrite(new[] { _root, _root + Path.DirectorySeparatorChar }, English(), GenreRewriteScope.All, true, 0, () => false, CancellationToken.None);
+
+        result.Scanned.Should().Be(1);
+    }
+
+    #endregion
+
+    private static GenreNormalizer English() => GenreNormalizer.Create("en", null, false)!;
+
+    private GenreRewriteResult Run(GenreRewriteScope scope, bool dryRun, int limit)
+        => NfoGenreRewriter.Rewrite(new[] { _root }, English(), scope, dryRun, limit, () => false, CancellationToken.None);
+
+    private async Task<string> WriteMovieAsync(string folder, string genre, int? tmdbId, string? plot = null, bool withStrm = true)
+    {
+        var dir = Path.Combine(_root, "Movies", folder);
+        Directory.CreateDirectory(dir);
+        if (withStrm)
+        {
+            await File.WriteAllTextAsync(Path.Combine(dir, folder + ".strm"), "http://example.invalid/movie");
+        }
+
+        var path = Path.Combine(dir, folder + ".nfo");
+        await NfoWriter.WriteMovieNfoAsync(path, folder, null, null, null, tmdbId, 2001, CancellationToken.None, plot: plot, genre: genre, rating: "7.5");
+        return path;
+    }
+
+    private async Task<string> WriteShowAsync(string folder, string genre)
+    {
+        var dir = Path.Combine(_root, "Series", folder);
+        Directory.CreateDirectory(dir);
+        var path = Path.Combine(dir, "tvshow.nfo");
+        await NfoWriter.WriteShowNfoAsync(path, folder, null, null, CancellationToken.None, plot: "A plot", genre: genre);
+        return path;
+    }
+
+    private static string Text(byte[] bytes) => new UTF8Encoding(false).GetString(bytes).TrimStart('﻿');
+
+    private static string[] Genres(byte[] bytes)
+        => XDocument.Parse(Text(bytes)).Root!.Elements("genre").Select(e => e.Value).ToArray();
+
+    private static string WithoutGenreLines(byte[] bytes)
+        => string.Concat(new UTF8Encoding(false).GetString(bytes).Split('\n').Where(l => !l.StartsWith("  <genre>", StringComparison.Ordinal)).Select(l => l + "\n"));
+}
