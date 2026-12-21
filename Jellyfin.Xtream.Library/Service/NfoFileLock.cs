@@ -63,10 +63,11 @@ internal static class NfoFileLock
     /// </summary>
     /// <param name="path">The NFO file.</param>
     /// <param name="change">The change.</param>
-    internal static void Run(string path, Action change)
+    /// <param name="cancellationToken">Cancels the wait for the lock.</param>
+    internal static void Run(string path, Action change, CancellationToken cancellationToken)
     {
         var fileLock = LockFor(path);
-        fileLock.Wait();
+        fileLock.Wait(cancellationToken);
         try
         {
             change();

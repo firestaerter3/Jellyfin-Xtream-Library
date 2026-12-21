@@ -83,7 +83,7 @@ public class SyncControllerTests
     #region RewriteGenres Tests
 
     [Fact]
-    public async Task RewriteGenres_CancelledWhileLookingForNfos_ReleasesTheLock()
+    public async Task RewriteGenres_CancelledWhileRunning_ReleasesTheLock()
     {
         var root = Path.Combine(Path.GetTempPath(), "xtream-rewrite-" + Guid.NewGuid().ToString("N"));
         var folder = Path.Combine(root, "Movies", "Movie A (2001)");
@@ -109,7 +109,7 @@ public class SyncControllerTests
             Task<ActionResult>? run = null;
 
             // Holding the file's lock keeps the rewrite at the only NFO, so the request is
-            // cancelled while it runs and what is left is a search that finds nothing.
+            // cancelled while it runs.
             await NfoFileLock.RunAsync(
                 nfo,
                 async () =>
