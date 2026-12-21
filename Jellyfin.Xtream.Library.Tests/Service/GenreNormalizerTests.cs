@@ -235,19 +235,26 @@ public class GenreNormalizerTests : IDisposable
     }
 
     [Fact]
-    public void CustomMappings_ChainsAreFollowed()
+    public void CustomMappings_TargetsAreNotMappedAgain()
     {
-        var normalizer = GenreNormalizer.Create(null, "A1=B1\nB1=C1", false)!;
-        normalizer.Normalize("A1").Should().Equal("C1");
-        normalizer.Normalize("C1").Should().Equal("C1");
+        GenreNormalizer.Create(null, "A1=B1\nB1=C1", false)!.Normalize("A1").Should().Equal("B1");
     }
 
     [Fact]
-    public void CustomMappings_ALoopStopsAndMapsItsOwnOutputToItself()
+    public void CustomMappings_CanKeepANameTheTableWouldReplace()
     {
-        var normalizer = GenreNormalizer.Create(null, "A1=B1\nB1=A1", false)!;
-        var first = normalizer.Normalize("A1");
-        normalizer.Normalize(string.Join(",", first)).Should().Equal(first);
+        var normalizer = GenreNormalizer.Create("nl", "Komedie=Comedy", false)!;
+        normalizer.Normalize("Komedie").Should().Equal("Comedy");
+        normalizer.Normalize("Comédie").Should().Equal("Comedy");
+        normalizer.Normalize("Comedy").Should().Equal("Comedy");
+    }
+
+    [Fact]
+    public void CustomMappings_ATargetTheTableKnowsIsWrittenInTheLanguage()
+    {
+        var normalizer = GenreNormalizer.Create("nl", "Mockumentary=Comedy", false)!;
+        normalizer.Normalize("Mockumentary").Should().Equal("Komedie");
+        normalizer.Normalize("Komedie").Should().Equal("Komedie");
     }
 
     [Theory]

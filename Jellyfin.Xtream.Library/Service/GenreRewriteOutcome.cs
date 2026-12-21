@@ -24,7 +24,7 @@ public enum GenreRewriteOutcome
     /// <summary>The genres already match the current settings.</summary>
     Unchanged,
 
-    /// <summary>The file does not start the way this plugin writes it.</summary>
+    /// <summary>The file is not shaped the way this plugin writes it.</summary>
     SkippedNotOurs,
 
     /// <summary>The file is not valid UTF-8 or not well-formed XML.</summary>
@@ -35,4 +35,16 @@ public enum GenreRewriteOutcome
 
     /// <summary>Reading or writing the file failed.</summary>
     SkippedIoError,
+
+    /// <summary>The file is a symbolic link.</summary>
+    SkippedLink,
+
+    /// <summary>The file changed while it was being rewritten, so it was left as it now is.</summary>
+    SkippedChangedMeanwhile,
+
+    /// <summary>
+    /// The settings would change the new genres again on a second run (custom mappings that map
+    /// a target on to something else), so the file was left alone.
+    /// </summary>
+    SkippedUnstableRules,
 }

@@ -36,6 +36,13 @@ public sealed class GenreRewriteResult
     /// <summary>Gets the number of skipped files per reason.</summary>
     public Dictionary<string, int> Skipped { get; } = new(StringComparer.Ordinal);
 
+    /// <summary>
+    /// Gets the number of library folders that could not be walked, per reason: missing,
+    /// unreadable, or a symbolic link (not followed). A missing folder means part of the library
+    /// was not looked at, so a run with these is not a full one.
+    /// </summary>
+    public Dictionary<string, int> FolderProblems { get; } = new(StringComparer.Ordinal);
+
     /// <summary>Gets or sets a value indicating whether the run stopped at the change limit.</summary>
     public bool StoppedAtLimit { get; set; }
 
@@ -44,6 +51,9 @@ public sealed class GenreRewriteResult
 
     /// <summary>Gets the first changed files, relative to their library folder, for checking a trial run.</summary>
     public List<string> ChangedFiles { get; } = new();
+
+    internal void NoteFolder(string reason)
+        => FolderProblems[reason] = FolderProblems.TryGetValue(reason, out int n) ? n + 1 : 1;
 
     internal void Count(GenreRewriteOutcome outcome)
     {

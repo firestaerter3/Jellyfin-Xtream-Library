@@ -36,3 +36,18 @@ test('a real run that stopped at the limit says so', () => {
     });
     assert.strictEqual(line, 'scanned 1, changed 1, unchanged 0, stopped at the limit.');
 });
+
+test('the limit field accepts only whole numbers, never falling back to no limit', () => {
+    const config = loadConfig();
+    assert.strictEqual(config.parseGenreRewriteLimit('1'), 1);
+    assert.strictEqual(config.parseGenreRewriteLimit(' 0 '), 0);
+    for (const bad of ['', '-1', '0.5', '1e3', 'abc', null, undefined]) {
+        assert.strictEqual(config.parseGenreRewriteLimit(bad), null, `"${bad}" should be refused`);
+    }
+});
+
+test('folders that were not walked are reported', () => {
+    const config = loadConfig();
+    const line = config.genreRewriteSummary({ DryRun: true, Scanned: 0, Changed: 0, Unchanged: 0, Skipped: {}, FolderProblems: { Missing: 1 } });
+    assert.strictEqual(line, 'Dry run: scanned 0, would change 0, unchanged 0, folders not walked (Missing) 1.');
+});

@@ -30,11 +30,15 @@ namespace Jellyfin.Xtream.Library.Service;
 /// without this the genre settings would only reach new items.
 /// <para>
 /// Only the <c>&lt;genre&gt;</c> lines change; every other byte of the file stays as it was. A
-/// file is only touched when it starts exactly the way this plugin writes it, is valid UTF-8 and
-/// well-formed XML, and has each genre on a line of its own. The new content goes to a temporary
-/// file in the same folder that then replaces the original, so a failure never leaves a partly
-/// written NFO. Because the genre rules map their own output to itself, a second run changes
-/// nothing.
+/// file is only touched when it is shaped exactly the way this plugin writes it: its own XML
+/// declaration and root element, only the elements the plugin writes, no comments, CDATA or
+/// processing instructions, and each genre on a line of its own. The new content goes to a new
+/// temporary file in the same folder that then replaces the original, and only if the original
+/// has not changed since it was read, so a failure never leaves a partly written NFO.
+/// </para>
+/// <para>
+/// A file is only written when the new genres map to themselves under the same settings, so a
+/// second run with the same settings changes nothing.
 /// </para>
 /// </summary>
 public static class NfoGenreRewriter
@@ -49,6 +53,18 @@ public static class NfoGenreRewriter
     private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
 
     private static readonly Regex GenreLine = new(@"^  <genre>[^<\r\n]*</genre>\r?\n?$", RegexOptions.CultureInvariant);
+
+    // Every element NfoWriter has ever written under these roots (checked against its history).
+    private static readonly HashSet<string> MovieElements = new(StringComparer.Ordinal)
+    {
+        "title", "year", "plot", "rating", "premiered", "genre", "country", "director", "actor",
+        "thumb", "fanart", "trailer", "uniqueid", "dateadded", "fileinfo",
+    };
+
+    private static readonly HashSet<string> ShowElements = new(StringComparer.Ordinal)
+    {
+        "title", "plot", "rating", "genre", "director", "actor", "thumb", "fanart", "uniqueid",
+    };
 
     /// <summary>
     /// Rewrites the NFOs under the given library paths.
@@ -83,18 +99,18 @@ public static class NfoGenreRewriter
 
         foreach (var root in roots)
         {
-            var candidates = Enumerable.Empty<(string Path, string Root, string Element)>();
+            var candidates = Enumerable.Empty<(string Path, string Element)>();
             if (scope != GenreRewriteScope.Series)
             {
-                candidates = candidates.Concat(MovieNfos(Path.Combine(root, "Movies")).Select(p => (p, root, "movie")));
+                candidates = candidates.Concat(MovieNfos(Path.Combine(root, "Movies"), result).Select(p => (p, "movie")));
             }
 
             if (scope != GenreRewriteScope.Movies)
             {
-                candidates = candidates.Concat(ShowNfos(Path.Combine(root, "Series")).Select(p => (p, root, "tvshow")));
+                candidates = candidates.Concat(ShowNfos(Path.Combine(root, "Series"), result).Select(p => (p, "tvshow")));
             }
 
-            foreach (var (path, libraryRoot, element) in candidates)
+            foreach (var (path, element) in candidates)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 if (syncStarted())
@@ -114,7 +130,7 @@ public static class NfoGenreRewriter
                 result.Count(outcome);
                 if (outcome == GenreRewriteOutcome.Changed && result.ChangedFiles.Count < ChangedFilesListed)
                 {
-                    result.ChangedFiles.Add(Path.GetRelativePath(libraryRoot, path));
+                    result.ChangedFiles.Add(Path.GetRelativePath(root, path));
                 }
             }
         }
@@ -135,6 +151,11 @@ public static class NfoGenreRewriter
         byte[] bytes;
         try
         {
+            if (new FileInfo(path).LinkTarget is not null)
+            {
+                return GenreRewriteOutcome.SkippedLink;
+            }
+
             bytes = File.ReadAllBytes(path);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -168,20 +189,33 @@ public static class NfoGenreRewriter
             return GenreRewriteOutcome.SkippedUnreadable;
         }
 
+        if (!ShapedLikeOurs(doc, rootElement))
+        {
+            return GenreRewriteOutcome.SkippedNotOurs;
+        }
+
         var lines = SplitKeepingLineEnds(text);
         var genreLineIndexes = Enumerable.Range(0, lines.Count).Where(i => GenreLine.IsMatch(lines[i])).ToList();
         var oldGenres = doc.Root!.Elements("genre").Select(e => e.Value).ToList();
-        if (genreLineIndexes.Count != oldGenres.Count
+        if (!GenreLinesMatchElements(lines, genreLineIndexes, oldGenres)
             || doc.Descendants("genre").Count() != oldGenres.Count
             || oldGenres.Any(g => g.Contains(',', StringComparison.Ordinal)))
         {
             return GenreRewriteOutcome.SkippedUnexpectedLayout;
         }
 
-        var newGenres = genres.GenresFor(string.Join(",", oldGenres), ReadTmdbId(doc));
+        int? tmdbId = ReadTmdbId(doc);
+        var newGenres = genres.GenresFor(string.Join(",", oldGenres), tmdbId);
         if (newGenres.SequenceEqual(oldGenres, StringComparer.Ordinal))
         {
             return GenreRewriteOutcome.Unchanged;
+        }
+
+        // Writing something the same settings would change again would make the next run
+        // change the file again; leave such a file alone and say so.
+        if (!genres.GenresFor(string.Join(",", newGenres), tmdbId).SequenceEqual(newGenres, StringComparer.Ordinal))
+        {
+            return GenreRewriteOutcome.SkippedUnstableRules;
         }
 
         if (dryRun)
@@ -207,11 +241,28 @@ public static class NfoGenreRewriter
             }
         }
 
-        byte[] body = StrictUtf8.GetBytes(sb.ToString());
-        string tempPath = Path.Combine(Path.GetDirectoryName(path)!, "." + Path.GetFileName(path) + ".genres.tmp");
+        return Replace(path, bytes, hasBom, StrictUtf8.GetBytes(sb.ToString()));
+    }
+
+    /// <summary>
+    /// Writes the new content to a new temporary file next to the original and moves it over the
+    /// original, but only when the original still holds what was read.
+    /// </summary>
+    /// <param name="path">The NFO file.</param>
+    /// <param name="original">The bytes read from it earlier.</param>
+    /// <param name="hasBom">Whether to start the new file with a UTF-8 byte order mark.</param>
+    /// <param name="body">The new content, without byte order mark.</param>
+    /// <returns>Changed, or why the file was left alone.</returns>
+    internal static GenreRewriteOutcome Replace(string path, byte[] original, bool hasBom, byte[] body)
+    {
+        // A fresh random name, created with CreateNew: it never opens an existing file or a link
+        // someone left at a predictable name.
+        string tempPath = Path.Combine(
+            Path.GetDirectoryName(path)!,
+            "." + Path.GetFileName(path) + "." + Guid.NewGuid().ToString("N", CultureInfo.InvariantCulture) + ".tmp");
         try
         {
-            using (var stream = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None))
+            using (var stream = new FileStream(tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
             {
                 if (hasBom)
                 {
@@ -220,6 +271,12 @@ public static class NfoGenreRewriter
 
                 stream.Write(body);
                 stream.Flush(flushToDisk: true);
+            }
+
+            if (!File.ReadAllBytes(path).AsSpan().SequenceEqual(original))
+            {
+                TryDelete(tempPath);
+                return GenreRewriteOutcome.SkippedChangedMeanwhile;
             }
 
             File.Move(tempPath, path, overwrite: true);
@@ -235,32 +292,100 @@ public static class NfoGenreRewriter
     /// <summary>
     /// Movie NFOs the sync writes: <c>&lt;folder name&gt;.nfo</c> in a folder that holds a STRM file.
     /// </summary>
-    private static IEnumerable<string> MovieNfos(string moviesRoot)
+    private static IEnumerable<string> MovieNfos(string moviesRoot, GenreRewriteResult result)
     {
-        if (!Directory.Exists(moviesRoot))
+        foreach (var dir in Folders(moviesRoot, result))
         {
-            return Enumerable.Empty<string>();
+            string nfo = Path.Combine(dir, Path.GetFileName(dir) + ".nfo");
+            if (File.Exists(nfo) && HasStrm(dir, SearchOption.TopDirectoryOnly, result))
+            {
+                yield return nfo;
+            }
         }
-
-        return Directory.EnumerateDirectories(moviesRoot, "*", SearchOption.AllDirectories)
-            .Order(StringComparer.Ordinal)
-            .Select(dir => Path.Combine(dir, Path.GetFileName(dir) + ".nfo"))
-            .Where(nfo => File.Exists(nfo) && Directory.EnumerateFiles(Path.GetDirectoryName(nfo)!, "*.strm").Any());
     }
 
     /// <summary>
-    /// Series NFOs the sync writes: <c>tvshow.nfo</c> in a series folder.
+    /// Series NFOs the sync writes: <c>tvshow.nfo</c> in a folder with STRM files below it.
     /// </summary>
-    private static IEnumerable<string> ShowNfos(string seriesRoot)
+    private static IEnumerable<string> ShowNfos(string seriesRoot, GenreRewriteResult result)
     {
-        if (!Directory.Exists(seriesRoot))
+        foreach (var dir in Folders(seriesRoot, result))
         {
-            return Enumerable.Empty<string>();
+            string nfo = Path.Combine(dir, "tvshow.nfo");
+            if (File.Exists(nfo) && HasStrm(dir, SearchOption.AllDirectories, result))
+            {
+                yield return nfo;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Every folder under a root, in a fixed order, without following symbolic links. Folders that
+    /// cannot be read are counted and passed over, so one bad folder does not end the run.
+    /// </summary>
+    private static IEnumerable<string> Folders(string root, GenreRewriteResult result)
+    {
+        if (!Directory.Exists(root))
+        {
+            result.NoteFolder("Missing");
+            yield break;
         }
 
-        return Directory.EnumerateFiles(seriesRoot, "tvshow.nfo", SearchOption.AllDirectories)
-            .Where(f => string.Equals(Path.GetFileName(f), "tvshow.nfo", StringComparison.Ordinal))
-            .Order(StringComparer.Ordinal);
+        var pending = new Stack<string>();
+        pending.Push(root);
+        while (pending.Count > 0)
+        {
+            string dir = pending.Pop();
+            string[] children;
+            try
+            {
+                children = Directory.GetDirectories(dir);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                result.NoteFolder("Unreadable");
+                continue;
+            }
+
+            Array.Sort(children, StringComparer.Ordinal);
+            for (int i = children.Length - 1; i >= 0; i--)
+            {
+                if (IsLink(children[i]))
+                {
+                    result.NoteFolder("Link");
+                    continue;
+                }
+
+                pending.Push(children[i]);
+            }
+
+            yield return dir;
+        }
+    }
+
+    private static bool IsLink(string dir)
+    {
+        try
+        {
+            return new DirectoryInfo(dir).LinkTarget is not null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return true;
+        }
+    }
+
+    private static bool HasStrm(string dir, SearchOption option, GenreRewriteResult result)
+    {
+        try
+        {
+            return Directory.EnumerateFiles(dir, "*.strm", option).Any();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            result.NoteFolder("Unreadable");
+            return false;
+        }
     }
 
     private static bool StartsLikeOurs(string text, string rootElement)
@@ -268,6 +393,62 @@ public static class NfoGenreRewriter
         string expected = "<" + rootElement + ">";
         return text.StartsWith(XmlDeclaration + "\n" + expected, StringComparison.Ordinal)
             || text.StartsWith(XmlDeclaration + "\r\n" + expected, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Whether the document holds only what NfoWriter writes: the root without attributes, only
+    /// its own element names directly below, and no comments, CDATA, processing instructions or
+    /// document type anywhere.
+    /// </summary>
+    private static bool ShapedLikeOurs(XDocument doc, string rootElement)
+    {
+        var root = doc.Root!;
+        if (!string.Equals(root.Name.LocalName, rootElement, StringComparison.Ordinal)
+            || root.Name.Namespace != XNamespace.None
+            || root.HasAttributes)
+        {
+            return false;
+        }
+
+        if (doc.DescendantNodes().Any(n => n is XComment or XCData or XProcessingInstruction or XDocumentType))
+        {
+            return false;
+        }
+
+        var allowed = rootElement == "movie" ? MovieElements : ShowElements;
+        return root.Elements().All(e => e.Name.Namespace == XNamespace.None && allowed.Contains(e.Name.LocalName));
+    }
+
+    /// <summary>
+    /// Whether the genre-shaped lines are exactly the genre elements, in order: same count, and
+    /// each line holds the same text as its element.
+    /// </summary>
+    private static bool GenreLinesMatchElements(List<string> lines, List<int> genreLineIndexes, List<string> oldGenres)
+    {
+        if (genreLineIndexes.Count != oldGenres.Count)
+        {
+            return false;
+        }
+
+        for (int i = 0; i < oldGenres.Count; i++)
+        {
+            string value;
+            try
+            {
+                value = XElement.Parse(lines[genreLineIndexes[i]].Trim()).Value;
+            }
+            catch (XmlException)
+            {
+                return false;
+            }
+
+            if (!string.Equals(value, oldGenres[i], StringComparison.Ordinal))
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     /// <summary>

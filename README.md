@@ -223,7 +223,9 @@ and with all three off the NFO files are written exactly as before.
   ignores case, accents, spaces and punctuation. Genres the table does not know are kept as sent.
 - **Custom genre mappings**: one `name=genre` per line, for typos and names the table lacks. They are
   checked first and also work without a language. `Dramedy=Comedy, Drama` writes two genres;
-  `Unwanted=` drops the genre.
+  `Unwanted=` drops the genre. A target is not mapped again, except that a genre the table knows is
+  written under the table's name for the chosen language. To keep a name the table would replace,
+  map that name to itself or to the name you want (`Komedie=Comedy`).
 - **Let Jellyfin supply genres when a TMDb id is known**: writes no genres into the NFO of a movie or
   series that has a TMDb id. Jellyfin only fills fields the NFO leaves empty, so this is the only way
   its metadata providers can set the genres. Items without a TMDb id keep the provider's genres, with
@@ -232,9 +234,12 @@ and with all three off the NFO files are written exactly as before.
 The sync writes an NFO only when it creates a movie or series, so these settings reach existing
 items only through **Rewrite Genres** in the same section. It applies the saved settings to the
 movie and series NFOs this plugin wrote earlier and changes only their genre lines. Files that do
-not start the way this plugin writes them, or cannot be read, are skipped and counted. Each file is
-replaced through a temporary file, so a failure never leaves a half-written NFO, and a second run
-changes nothing. It defaults to a dry run, can stop after a given number of changed files, and
+not look exactly like this plugin's own, or cannot be read, are skipped and counted. Each file is
+replaced through a temporary file, and only if it did not change in the meantime, so a failure never
+leaves a half-written NFO. A file is only written when the same settings would leave the new genres
+as they are, so a second run changes nothing; mappings that would keep changing a file are reported
+instead. Folders that are missing or cannot be read are reported too, and folder links are not
+followed. It defaults to a dry run, can stop after a given number of changed files, and
 refuses to run during a sync. Jellyfin reads the new genres at its next refresh of those items;
 with the TMDb option on, that refresh has to replace all metadata for TMDb to fill them in.
 

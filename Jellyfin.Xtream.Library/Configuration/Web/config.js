@@ -2413,15 +2413,28 @@ var XtreamLibraryConfig = (function () {
         if (data.StoppedForSync) {
             parts.push('stopped because a sync started');
         }
+        var folders = data.FolderProblems || {};
+        Object.keys(folders).sort().forEach(function (reason) {
+            parts.push('folders not walked (' + reason + ') ' + folders[reason]);
+        });
         return parts.join(', ') + '.';
+    },
+
+    // A whole number of files, 0 meaning no limit; null for anything else (empty, negative,
+    // fractional, text).
+    parseGenreRewriteLimit: function (value) {
+        var text = String(value === undefined || value === null ? '' : value).trim();
+        return /^[0-9]+$/.test(text) ? parseInt(text, 10) : null;
     },
 
     rewriteGenres: function () {
         var statusSpan = document.getElementById('genreRewriteStatus');
         var dryRun = document.getElementById('chkGenreRewriteDryRun').checked;
-        var limit = parseInt(document.getElementById('txtGenreRewriteLimit').value, 10);
-        if (Number.isNaN(limit) || limit < 0) {
-            limit = 0;
+        var limit = XtreamLibraryConfig.parseGenreRewriteLimit(document.getElementById('txtGenreRewriteLimit').value);
+        if (limit === null) {
+            // Never fall back to "no limit": a trial with a mistyped limit would rewrite everything.
+            statusSpan.innerHTML = '<span style="color: red;">Enter a whole number of files, or 0 for no limit.</span>';
+            return;
         }
         var scope = document.getElementById('selGenreRewriteScope').value || 'All';
         if (!dryRun && !window.confirm('Rewrite the genre lines of existing NFO files with the saved genre settings?'

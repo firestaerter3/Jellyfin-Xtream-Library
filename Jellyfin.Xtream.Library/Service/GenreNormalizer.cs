@@ -128,6 +128,11 @@ public sealed class GenreNormalizer
             return null;
         }
 
+        if (lang is not null)
+        {
+            CanonicalTargets(custom, lang);
+        }
+
         return new GenreNormalizer(lang, custom, omitWhenTmdbIdKnown);
     }
 
@@ -194,9 +199,7 @@ public sealed class GenreNormalizer
                 continue;
             }
 
-            var mapped = new List<string>();
-            Resolve(value, mapped, new HashSet<string>(StringComparer.Ordinal));
-            foreach (var name in mapped)
+            foreach (var name in Map(value))
             {
                 if (seen.Add(MatchKey(name)))
                 {
@@ -292,6 +295,26 @@ public sealed class GenreNormalizer
         return map;
     }
 
+    /// <summary>
+    /// Writes a custom target the table knows under the table's name for the language, so a
+    /// mapping to "Comedy" in a Dutch setup writes "Komedie" and the result maps to itself. A
+    /// target is left as written when the table's name has a custom mapping of its own: there
+    /// the user chose to keep a name the table would replace (<c>Komedie=Comedy</c>).
+    /// </summary>
+    private static void CanonicalTargets(Dictionary<string, string[]> custom, string language)
+    {
+        foreach (var matchKey in custom.Keys.ToList())
+        {
+            custom[matchKey] = custom[matchKey]
+                .Select(target =>
+                    Aliases.TryGetValue(MatchKey(target), out var entry)
+                    && !custom.ContainsKey(MatchKey(entry.NameIn(language)))
+                        ? entry.NameIn(language)
+                        : target)
+                .ToArray();
+        }
+    }
+
     private static Dictionary<string, GenreEntry> BuildAliases()
     {
         var map = new Dictionary<string, GenreEntry>(StringComparer.Ordinal);
@@ -314,41 +337,25 @@ public sealed class GenreNormalizer
     }
 
     /// <summary>
-    /// Maps one name. A custom target, or the table's name, that has a custom mapping of its own
-    /// is followed in turn, so what comes out maps to itself: applying the rules to their own
-    /// output changes nothing, which is what makes rewriting existing NFOs safe to repeat. A loop
-    /// of custom mappings stops at the first name it would visit twice, and keeps that name.
+    /// Maps one name, in one step. A custom mapping wins; otherwise the table's name is used,
+    /// unless that name has a custom mapping of its own, which then wins. Targets are already
+    /// in their final form (see <see cref="CanonicalTargets"/>), so nothing is followed further.
     /// </summary>
-    private void Resolve(string value, List<string> output, HashSet<string> visited)
+    private string[] Map(string value)
     {
         string matchKey = MatchKey(value);
-        if (_custom.TryGetValue(matchKey, out var targets) && visited.Add(matchKey))
+        if (_custom.TryGetValue(matchKey, out var targets))
         {
-            foreach (var target in targets)
-            {
-                Resolve(target, output, new HashSet<string>(visited, StringComparer.Ordinal));
-            }
-
-            return;
+            return targets;
         }
 
         if (_language is not null && Aliases.TryGetValue(matchKey, out var entry))
         {
             string name = entry.NameIn(_language);
-            string nameKey = MatchKey(name);
-            if (!string.Equals(nameKey, matchKey, StringComparison.Ordinal)
-                && _custom.ContainsKey(nameKey)
-                && !visited.Contains(nameKey))
-            {
-                Resolve(name, output, visited);
-                return;
-            }
-
-            output.Add(name);
-            return;
+            return _custom.TryGetValue(MatchKey(name), out var nameTargets) ? nameTargets : new[] { name };
         }
 
-        output.Add(value);
+        return new[] { value };
     }
 
     private sealed class GenreEntry
