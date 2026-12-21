@@ -128,10 +128,7 @@ public sealed class GenreNormalizer
             return null;
         }
 
-        if (lang is not null)
-        {
-            CanonicalTargets(custom, lang);
-        }
+        CanonicalTargets(custom, lang);
 
         return new GenreNormalizer(lang, custom, omitWhenTmdbIdKnown);
     }
@@ -296,23 +293,69 @@ public sealed class GenreNormalizer
     }
 
     /// <summary>
-    /// Writes a custom target the table knows under the table's name for the language, so a
-    /// mapping to "Comedy" in a Dutch setup writes "Komedie" and the result maps to itself. A
-    /// target is left as written when it, or the table's name for it, has a custom mapping of its
-    /// own: there the user chose to keep a name the table would replace (<c>Comedy=Comedy</c>,
-    /// <c>Komedie=Comedy</c>).
+    /// Puts custom targets in their final form, so the result maps to itself and the sync and a
+    /// later rewrite write the same genres:
+    /// <list type="bullet">
+    /// <item>A name mapped to itself and nothing else (<c>Comedy=Comedy</c>) is kept, written as
+    /// that mapping spells it. Only such a name is kept: <c>Comedy=Cabaret</c> renames the word,
+    /// it does not keep it.</item>
+    /// <item>Any other target the table knows is written the way that genre is written: under the
+    /// table's name for the language ("Comedy" writes "Komedie" in Dutch), or, when that name has
+    /// a custom mapping of its own, as that mapping (with <c>Komedie=Cabaret</c>, "Comedy" writes
+    /// "Cabaret"). In the mapping of the table name itself the target is kept, so
+    /// <c>Komedie=Comedy</c> writes "Comedy".</item>
+    /// </list>
+    /// Any other target is not mapped again. Without a language only the first rule applies.
     /// </summary>
-    private static void CanonicalTargets(Dictionary<string, string[]> custom, string language)
+    private static void CanonicalTargets(Dictionary<string, string[]> custom, string? language)
     {
-        foreach (var matchKey in custom.Keys.ToList())
+        // Pass 1, on the mappings as written: each target, and the mapping key it is written
+        // through when its table name has a mapping of its own.
+        var selfMapped = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var (matchKey, targets) in custom)
         {
-            custom[matchKey] = custom[matchKey]
+            if (targets.Length == 1 && MatchKey(targets[0]) == matchKey)
+            {
+                selfMapped[matchKey] = targets[0];
+            }
+        }
+
+        var firstPass = new Dictionary<string, (string Target, string? Through)[]>(StringComparer.Ordinal);
+        foreach (var (matchKey, targets) in custom)
+        {
+            firstPass[matchKey] = targets
                 .Select(target =>
-                    !custom.ContainsKey(MatchKey(target))
-                    && Aliases.TryGetValue(MatchKey(target), out var entry)
-                    && !custom.ContainsKey(MatchKey(entry.NameIn(language)))
-                        ? entry.NameIn(language)
-                        : target)
+                {
+                    if (selfMapped.TryGetValue(MatchKey(target), out var kept))
+                    {
+                        return (kept, (string?)null);
+                    }
+
+                    if (language is null || !Aliases.TryGetValue(MatchKey(target), out var entry))
+                    {
+                        return (target, null);
+                    }
+
+                    string name = entry.NameIn(language);
+                    string nameKey = MatchKey(name);
+                    if (!custom.ContainsKey(nameKey))
+                    {
+                        return (name, null);
+                    }
+
+                    return (target, nameKey == matchKey ? null : nameKey);
+                })
+                .ToArray();
+        }
+
+        // Pass 2: a target written through its table name's mapping takes that mapping's
+        // targets from pass 1. One step only, so nothing loops.
+        foreach (var (matchKey, targets) in firstPass)
+        {
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            custom[matchKey] = targets
+                .SelectMany(t => t.Through is null ? new[] { t.Target } : firstPass[t.Through].Select(u => u.Target))
+                .Where(t => seen.Add(MatchKey(t)))
                 .ToArray();
         }
     }

@@ -54,19 +54,43 @@ public static class NfoGenreRewriter
 
     private static readonly Regex GenreLine = new(@"^  <genre>[^<\r\n]*</genre>\r?\n?$", RegexOptions.CultureInvariant);
 
-    // Every element NfoWriter has ever written under these roots (checked against its history).
-    // and in the order it writes them in. A file with anything else, or in another order, was
-    // not written by it, or was edited by hand, and is left alone.
-    private static readonly string[] MovieElements =
+    // What NfoWriter has ever written under these roots (checked against every version of it in
+    // git), in the order it writes it: each element's name, whether it may repeat, the attribute
+    // lists it may carry, and its child elements (null: text only). A file with anything else,
+    // in another order, or repeated where the writer writes one, was not written by it or was
+    // edited by hand, and is left alone.
+    private static readonly Shape[] MovieShape =
     {
-        "title", "year", "plot", "rating", "premiered", "genre", "country", "director", "actor",
-        "thumb", "fanart", "trailer", "uniqueid", "dateadded", "fileinfo",
+        Text("title"), Text("year"), Text("plot"), Text("rating"), Text("premiered"),
+        new("genre", Repeats: true), Text("country"), Text("director"), Actor(), Thumb(), Fanart(),
+        Text("trailer"),
+        new("uniqueid", Attributes: new[] { new[] { ("type", "tmdb"), ("default", "true") } }),
+        Text("dateadded"),
+        new("fileinfo", Children: new[]
+        {
+            new Shape("streamdetails", Required: true, Children: new[]
+            {
+                new Shape("video", Children: new[] { Text("codec"), Text("width"), Text("height"), Text("aspect"), Text("durationinseconds") }),
+                new Shape("audio", Children: new[] { Text("codec"), Text("channels") }),
+            }),
+        }),
     };
 
-    private static readonly string[] ShowElements =
+    // The writer puts the tvdb id first, with default="true", and the tmdb id after it, with
+    // default="true" only when there is no tvdb id; ShowIdsLikeOurs checks that order.
+    private static readonly Shape[] ShowShape =
     {
-        "title", "plot", "rating", "genre", "director", "actor", "thumb", "fanart", "uniqueid",
+        Text("title"), Text("plot"), Text("rating"), new("genre", Repeats: true), Text("director"),
+        Actor(), Thumb(), Fanart(),
+        new("uniqueid", Repeats: true, Attributes: new[]
+        {
+            new[] { ("type", "tvdb"), ("default", "true") },
+            new[] { ("type", "tmdb"), ("default", "true") },
+            new[] { ("type", "tmdb") },
+        }),
     };
+
+    private static readonly (string Name, string Value)[][] NoAttributes = { Array.Empty<(string Name, string Value)>() };
 
     /// <summary>
     /// Rewrites the NFOs under the given library paths.
@@ -101,18 +125,18 @@ public static class NfoGenreRewriter
 
         foreach (var root in roots)
         {
-            var candidates = Enumerable.Empty<(string Path, string Element)>();
+            var candidates = Enumerable.Empty<(string Path, string Element, bool Ambiguous)>();
             if (scope != GenreRewriteScope.Series)
             {
-                candidates = candidates.Concat(MovieNfos(Path.Combine(root, "Movies"), result).Select(p => (p, "movie")));
+                candidates = candidates.Concat(MovieNfos(Path.Combine(root, "Movies"), result).Select(c => (c.Path, "movie", c.Ambiguous)));
             }
 
             if (scope != GenreRewriteScope.Movies)
             {
-                candidates = candidates.Concat(ShowNfos(Path.Combine(root, "Series"), result).Select(p => (p, "tvshow")));
+                candidates = candidates.Concat(ShowNfos(Path.Combine(root, "Series"), result).Select(c => (c.Path, "tvshow", c.Ambiguous)));
             }
 
-            foreach (var (path, element) in candidates)
+            foreach (var (path, element, ambiguous) in candidates)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 if (syncStarted())
@@ -128,7 +152,7 @@ public static class NfoGenreRewriter
                 }
 
                 result.Scanned++;
-                var outcome = RewriteFile(path, element, genres, dryRun);
+                var outcome = ambiguous ? GenreRewriteOutcome.SkippedAmbiguousName : RewriteFile(path, element, genres, dryRun);
                 result.Count(outcome);
                 if (outcome == GenreRewriteOutcome.Changed && result.ChangedFiles.Count < ChangedFilesListed)
                 {
@@ -282,6 +306,10 @@ public static class NfoGenreRewriter
                 return GenreRewriteOutcome.SkippedChangedMeanwhile;
             }
 
+            // A write between the compare above and this move is still lost: .NET has no rename
+            // that only replaces a file holding given bytes. The compare runs right before the
+            // move to keep that window short, and the only other writer of these files is the
+            // sync, which the rewrite refuses to run beside.
             File.Move(tempPath, path, overwrite: true);
             return GenreRewriteOutcome.Changed;
         }
@@ -295,15 +323,15 @@ public static class NfoGenreRewriter
     /// <summary>
     /// Movie NFOs the sync writes: <c>&lt;folder name&gt;.nfo</c> in a folder that holds a STRM file.
     /// </summary>
-    private static IEnumerable<string> MovieNfos(string moviesRoot, GenreRewriteResult result)
+    private static IEnumerable<(string Path, bool Ambiguous)> MovieNfos(string moviesRoot, GenreRewriteResult result)
     {
         foreach (var dir in Folders(moviesRoot, result))
         {
             var files = FileNames(dir, result);
-            string name = Path.GetFileName(dir) + ".nfo";
-            if (files.Contains(name) && files.Any(f => f.EndsWith(".strm", StringComparison.OrdinalIgnoreCase)))
+            var nfo = FindNfo(dir, Path.GetFileName(dir) + ".nfo", files);
+            if (nfo is not null && files.Any(f => f.EndsWith(".strm", StringComparison.OrdinalIgnoreCase)))
             {
-                yield return Path.Combine(dir, name);
+                yield return nfo.Value;
             }
         }
     }
@@ -311,31 +339,49 @@ public static class NfoGenreRewriter
     /// <summary>
     /// Series NFOs the sync writes: <c>tvshow.nfo</c> in a folder with STRM files below it.
     /// </summary>
-    private static IEnumerable<string> ShowNfos(string seriesRoot, GenreRewriteResult result)
+    private static IEnumerable<(string Path, bool Ambiguous)> ShowNfos(string seriesRoot, GenreRewriteResult result)
     {
         foreach (var dir in Folders(seriesRoot, result))
         {
-            if (FileNames(dir, result).Contains("tvshow.nfo") && HasStrmBelow(dir, result))
+            var nfo = FindNfo(dir, "tvshow.nfo", FileNames(dir, result));
+            if (nfo is not null && HasStrmBelow(dir, result))
             {
-                yield return Path.Combine(dir, "tvshow.nfo");
+                yield return nfo.Value;
             }
         }
+    }
+
+    /// <summary>
+    /// The NFO the sync wrote under this name, compared without regard to case: on a volume that
+    /// ignores case, a folder renamed in case only keeps its NFO under the old spelling, and
+    /// Jellyfin still reads it. Exactly one match is used under its name on disk; more than one
+    /// (possible where case counts) is ambiguous, and the file is skipped and counted.
+    /// </summary>
+    private static (string Path, bool Ambiguous)? FindNfo(string dir, string name, List<string> files)
+    {
+        var matches = files.Where(f => string.Equals(f, name, StringComparison.OrdinalIgnoreCase)).ToList();
+        return matches.Count switch
+        {
+            0 => null,
+            1 => (Path.Combine(dir, matches[0]), false),
+            _ => (Path.Combine(dir, name), true),
+        };
     }
 
     /// <summary>
     /// The names of the files directly in a folder. A folder that cannot be listed is counted,
     /// so a file in it is not missed without a trace.
     /// </summary>
-    private static HashSet<string> FileNames(string dir, GenreRewriteResult result)
+    private static List<string> FileNames(string dir, GenreRewriteResult result)
     {
         try
         {
-            return Directory.GetFiles(dir).Select(f => Path.GetFileName(f)).ToHashSet(StringComparer.Ordinal);
+            return Directory.GetFiles(dir).Select(f => Path.GetFileName(f)).ToList();
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             result.NoteFolder("Unreadable");
-            return new HashSet<string>(StringComparer.Ordinal);
+            return new List<string>();
         }
     }
 
@@ -430,9 +476,10 @@ public static class NfoGenreRewriter
 
     /// <summary>
     /// Whether the document holds only what NfoWriter writes: the root without attributes, its
-    /// own element names directly below, starting with the title and in the order it writes them,
-    /// and no comments, CDATA, processing instructions or document type anywhere. This cannot
-    /// tell the plugin's own file from a hand edit that kept that exact shape.
+    /// own elements in the order it writes them, starting with the title, each with only the
+    /// attributes and child elements the writer gives it and repeated only where the writer
+    /// repeats it, and no comments, CDATA, processing instructions or document type anywhere.
+    /// This cannot tell the plugin's own file from a hand edit that kept that exact shape.
     /// </summary>
     private static bool ShapedLikeOurs(XDocument doc, string rootElement)
     {
@@ -449,27 +496,85 @@ public static class NfoGenreRewriter
             return false;
         }
 
-        var order = rootElement == "movie" ? MovieElements : ShowElements;
-        var children = root.Elements().ToList();
-        if (children.Count == 0 || children[0].Name != XName.Get("title"))
+        var first = root.Elements().FirstOrDefault();
+        if (first is null || first.Name != XName.Get("title"))
+        {
+            return false;
+        }
+
+        return rootElement == "movie"
+            ? ContentLike(root, MovieShape)
+            : ContentLike(root, ShowShape) && ShowIdsLikeOurs(root);
+    }
+
+    /// <summary>
+    /// Whether an element holding child elements has only white space as text of its own, and
+    /// child elements as <paramref name="order"/> describes them.
+    /// </summary>
+    private static bool ContentLike(XElement parent, Shape[] order)
+    {
+        if (parent.Nodes().OfType<XText>().Any(t => !string.IsNullOrWhiteSpace(t.Value)))
         {
             return false;
         }
 
         int last = -1;
-        foreach (var child in children)
+        var seen = new bool[order.Length];
+        foreach (var child in parent.Elements())
         {
-            int index = child.Name.Namespace == XNamespace.None ? Array.IndexOf(order, child.Name.LocalName) : -1;
-            if (index < last || index < 0)
+            int index = child.Name.Namespace == XNamespace.None
+                ? Array.FindIndex(order, s => string.Equals(s.Name, child.Name.LocalName, StringComparison.Ordinal))
+                : -1;
+            if (index < 0 || index < last || (index == last && !order[index].Repeats) || !ElementLike(child, order[index]))
             {
                 return false;
             }
 
+            seen[index] = true;
             last = index;
         }
 
-        return true;
+        return order.Select((shape, i) => !shape.Required || seen[i]).All(ok => ok);
     }
+
+    private static bool ElementLike(XElement element, Shape shape)
+    {
+        var attributes = element.Attributes().Select(a => (a.Name, a.Value)).ToList();
+        var allowed = shape.Attributes ?? NoAttributes;
+        if (!allowed.Any(list => list.Length == attributes.Count
+                && list.Zip(attributes).All(p => p.Second.Name == XName.Get(p.First.Name) && p.Second.Value == p.First.Value)))
+        {
+            return false;
+        }
+
+        return shape.Children is null ? !element.HasElements : ContentLike(element, shape.Children);
+    }
+
+    /// <summary>
+    /// Whether a show's ids are as the writer puts them: a tvdb id first, then a tmdb id without
+    /// <c>default</c>; or only one of them, with <c>default="true"</c>.
+    /// </summary>
+    private static bool ShowIdsLikeOurs(XElement root)
+    {
+        var ids = root.Elements("uniqueid")
+            .Select(e => (Type: (string?)e.Attribute("type"), HasDefault: e.Attribute("default") is not null))
+            .ToList();
+        return ids.Count switch
+        {
+            0 => true,
+            1 => ids[0].HasDefault,
+            2 => ids[0] == ("tvdb", true) && ids[1] == ("tmdb", false),
+            _ => false,
+        };
+    }
+
+    private static Shape Text(string name) => new(name);
+
+    private static Shape Actor() => new("actor", Repeats: true, Children: new[] { new Shape("name", Required: true) });
+
+    private static Shape Thumb() => new("thumb", Attributes: new[] { new[] { ("aspect", "poster") } });
+
+    private static Shape Fanart() => new("fanart", Children: new[] { new Shape("thumb", Required: true) });
 
     /// <summary>
     /// Whether the genre-shaped lines are exactly the genre elements, in order: same count, and
@@ -549,4 +654,16 @@ public static class NfoGenreRewriter
             // Nothing more to do: the original file was not replaced.
         }
     }
+
+    /// <summary>
+    /// One element NfoWriter writes. <paramref name="Attributes"/> lists the attribute lists it
+    /// may carry, each in the writer's order (null: none); <paramref name="Children"/> lists its
+    /// child elements in order (null: text only).
+    /// </summary>
+    private sealed record Shape(
+        string Name,
+        bool Repeats = false,
+        bool Required = false,
+        (string Name, string Value)[][]? Attributes = null,
+        Shape[]? Children = null);
 }

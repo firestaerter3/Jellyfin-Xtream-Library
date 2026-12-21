@@ -47,4 +47,10 @@ public enum GenreRewriteOutcome
     /// a target on to something else), so the file was left alone.
     /// </summary>
     SkippedUnstableRules,
+
+    /// <summary>
+    /// The folder holds more than one NFO with the expected name, differing only in case, so it
+    /// is not clear which one Jellyfin reads; none of them was touched.
+    /// </summary>
+    SkippedAmbiguousName,
 }

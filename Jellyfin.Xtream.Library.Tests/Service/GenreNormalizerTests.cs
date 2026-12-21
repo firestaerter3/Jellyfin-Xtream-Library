@@ -265,6 +265,60 @@ public class GenreNormalizerTests : IDisposable
         normalizer.Normalize("Komedie").Should().Equal("Komedie");
     }
 
+    [Fact]
+    public void CustomMappings_ATargetWithAMappingToAnotherName_IsStillWrittenInTheLanguage()
+    {
+        // Only a name mapped to itself is kept as written. Comedy=Cabaret renames the word
+        // Comedy, it does not keep Comedy, so a mapping to Comedy still writes Komedie.
+        var normalizer = GenreNormalizer.Create("nl", "Mockumentary=Comedy\nComedy=Cabaret", false)!;
+        normalizer.Normalize("Mockumentary").Should().Equal("Komedie");
+        normalizer.Normalize("Komedie").Should().Equal("Komedie");
+        normalizer.Normalize("Comedy").Should().Equal("Cabaret");
+    }
+
+    [Fact]
+    public void CustomMappings_ATargetMappedToItself_IsWrittenAsThatMappingSpellsIt()
+    {
+        var normalizer = GenreNormalizer.Create("nl", "Mockumentary=Comedy\nCOMEDY=comedy", false)!;
+        normalizer.Normalize("Mockumentary").Should().Equal("comedy");
+        normalizer.Normalize("comedy").Should().Equal("comedy");
+    }
+
+    [Fact]
+    public void CustomMappings_WithoutALanguage_ATargetMappedToItselfIsWrittenAsThatMappingSpellsIt()
+    {
+        var normalizer = GenreNormalizer.Create(null, "Mockumentary=Comedy\nCOMEDY=comedy", false)!;
+        normalizer.Normalize("Mockumentary").Should().Equal("comedy");
+    }
+
+    [Fact]
+    public void CustomMappings_ATargetWhoseTableNameIsMapped_FollowsThatMapping()
+    {
+        // Mockumentary=Comedy means "the genre Comedy", and Komedie=Cabaret says how that genre is
+        // written in Dutch, the same as for a provider's Comedy.
+        var normalizer = GenreNormalizer.Create("nl", "Mockumentary=Comedy\nKomedie=Cabaret", false)!;
+        normalizer.Normalize("Mockumentary").Should().Equal("Cabaret");
+        normalizer.Normalize("Comedy").Should().Equal("Cabaret");
+    }
+
+    [Theory]
+    [InlineData("nl", "Mockumentary=Comedy\nKomedie=Cabaret")]
+    [InlineData("nl", "Mockumentary=Comedy\nComedy=Cabaret")]
+    [InlineData("nl", "Mockumentary=Comedy\nComedy=Comedy")]
+    [InlineData("nl", "Mockumentary=Comédie\nKomedie=Comedy")]
+    [InlineData("nl", "Komedie=Comedy")]
+    [InlineData("en", "Mockumentary=Comedy\nComedy=Cabaret")]
+    [InlineData("en", "Mockumentary=Komödie\nComedy=Komödie")]
+    public void Normalize_OutputMapsToItself_WithMappingsThatMeetTheTable(string language, string mappings)
+    {
+        var normalizer = GenreNormalizer.Create(language, mappings, false)!;
+        foreach (var genre in new[] { "Mockumentary", "Comedy", "Komedie", "Comédie", "Komödie" })
+        {
+            var first = normalizer.Normalize(genre);
+            normalizer.Normalize(string.Join(",", first)).Should().Equal(first, $"{genre} gave {string.Join(",", first)}");
+        }
+    }
+
     [Theory]
     [InlineData("en", "Comédie, Azione, Mockumentary, Sci fi, Kinder")]
     [InlineData("nl", "Comédie, Azione, Mockumentary, Sci fi, Kinder")]
