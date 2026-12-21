@@ -39,7 +39,9 @@ namespace Jellyfin.Xtream.Library.Service;
 /// </para>
 /// <para>
 /// A file is only written when the new genres map to themselves under the same settings, so a
-/// second run with the same settings changes nothing.
+/// second run with the same settings changes nothing. A file from which Jellyfin already reads
+/// the wanted genres is left alone, also when several of them share one element
+/// (<c>Comedy / Drama</c>): rewriting it would only make Jellyfin read the item again.
 /// </para>
 /// </summary>
 public static class NfoGenreRewriter
@@ -234,7 +236,7 @@ public static class NfoGenreRewriter
 
         int? tmdbId = ReadTmdbId(doc);
         var newGenres = genres.GenresFor(string.Join(",", oldGenres), tmdbId);
-        if (newGenres.SequenceEqual(oldGenres, StringComparer.Ordinal))
+        if (AsJellyfinReads(newGenres).SequenceEqual(AsJellyfinReads(oldGenres), StringComparer.Ordinal))
         {
             return GenreRewriteOutcome.Unchanged;
         }
@@ -635,6 +637,15 @@ public static class NfoGenreRewriter
     private static Shape Thumb() => new("thumb", Attributes: new[] { new[] { ("aspect", "poster") } });
 
     private static Shape Fanart() => new("fanart", Children: new[] { new Shape("thumb", Required: true) });
+
+    /// <summary>
+    /// The genres Jellyfin takes from these genre elements: each one split on slashes, and a name
+    /// that differs from an earlier one at most in case left out. Exactly that rule and not the
+    /// looser <see cref="GenreNormalizer.MatchKey"/>, which would treat names as equal that
+    /// Jellyfin shows side by side ("Sci-Fi" and "SciFi").
+    /// </summary>
+    private static IEnumerable<string> AsJellyfinReads(IEnumerable<string> elements)
+        => elements.SelectMany(GenreNormalizer.SplitOnSlashes).Distinct(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
     /// Whether the genre-shaped lines are exactly the genre elements, in order: same count, and

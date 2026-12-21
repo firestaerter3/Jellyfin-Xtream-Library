@@ -31,8 +31,10 @@ namespace Jellyfin.Xtream.Library.Service;
 /// </para>
 /// <para>
 /// Matching ignores letter case, accents, spaces and punctuation: "Sci-Fi", "sci fi" and "SciFi"
-/// are the same name. The provider's text is split on commas only, as before, because several
-/// genre names contain spaces or dashes ("Science Fiction", "TV Movie").
+/// are the same name. The provider's text is split on commas, and each field between commas on
+/// slashes: Jellyfin splits a genre element of an NFO on slashes too, so "Comedy / Drama" shows up
+/// there as two genres and no genre name can hold a slash. It is not split on anything else,
+/// because several genre names contain spaces or dashes ("Science Fiction", "TV Movie").
 /// </para>
 /// </summary>
 public sealed class GenreNormalizer
@@ -175,10 +177,10 @@ public sealed class GenreNormalizer
     }
 
     /// <summary>
-    /// Maps a comma-separated genre text to genre names.
+    /// Maps a genre text, separated by commas or slashes, to genre names.
     /// </summary>
-    /// <param name="genre">Comma-separated genre text from the provider.</param>
-    /// <returns>Genre names in the provider's order, without duplicates.</returns>
+    /// <param name="genre">Genre text from the provider.</param>
+    /// <returns>Genre names in the provider's order, without duplicates and without slashes.</returns>
     public IReadOnlyList<string> Normalize(string? genre)
     {
         var result = new List<string>();
@@ -196,7 +198,7 @@ public sealed class GenreNormalizer
                 continue;
             }
 
-            foreach (var name in Map(value))
+            foreach (var name in MapField(value))
             {
                 if (seen.Add(MatchKey(name)))
                 {
@@ -207,6 +209,15 @@ public sealed class GenreNormalizer
 
         return result;
     }
+
+    /// <summary>
+    /// Splits the text of one genre element the way Jellyfin's NFO reader does (BaseNfoParser): on
+    /// slashes only, each part trimmed, empty parts left out.
+    /// </summary>
+    /// <param name="field">The text of one genre element, or one field of the provider's text.</param>
+    /// <returns>The parts, in order.</returns>
+    internal static IEnumerable<string> SplitOnSlashes(string field)
+        => field.Split('/').Select(p => p.Trim()).Where(p => p.Length > 0);
 
     /// <summary>
     /// Reduces a genre name to the form used for matching: lower case, accents removed, only
@@ -237,19 +248,27 @@ public sealed class GenreNormalizer
     /// <summary>
     /// The key a name is matched and deduplicated on: <see cref="Fold"/>, or for a name with no
     /// letters or digits at all (a symbol or emoji) the trimmed name itself, so such a name is kept
-    /// and can be mapped rather than being lost.
+    /// and can be mapped rather than being lost. Slashes count: the key of "Comedy / Drama" is the
+    /// keys of its parts with a slash between them, so it never equals that of a single name such
+    /// as "Comedy Drama".
     /// </summary>
-    /// <param name="value">Genre name.</param>
-    /// <returns>The key; empty only for an empty or blank name.</returns>
+    /// <param name="value">Genre name, or a field with several separated by slashes.</param>
+    /// <returns>The key; empty only when there is no name in it.</returns>
     internal static string MatchKey(string value)
     {
+        if (value.Contains('/', StringComparison.Ordinal))
+        {
+            return string.Join('/', SplitOnSlashes(value).Select(MatchKey));
+        }
+
         string folded = Fold(value);
         return folded.Length > 0 ? folded : value.Trim().ToLowerInvariant();
     }
 
     /// <summary>
     /// Parses custom mappings: one <c>name=target</c> per line. The target may list several genres
-    /// separated by commas, and an empty target drops the name. Lines without <c>=</c> and lines
+    /// separated by commas or slashes, and an empty target drops the name. A name with slashes
+    /// stands for a whole field (see <see cref="MapField"/>). Lines without <c>=</c> and lines
     /// starting with <c>#</c> are ignored. A later line for the same name wins.
     /// </summary>
     /// <param name="text">The setting text.</param>
@@ -284,8 +303,7 @@ public sealed class GenreNormalizer
 
             map[key] = line[(eq + 1)..]
                 .Split(',')
-                .Select(t => t.Trim())
-                .Where(t => t.Length > 0)
+                .SelectMany(SplitOnSlashes)
                 .ToArray();
         }
 
@@ -380,6 +398,15 @@ public sealed class GenreNormalizer
 
         return map;
     }
+
+    /// <summary>
+    /// Maps one field of the provider's text, which may hold several names separated by slashes.
+    /// A custom mapping for the whole field (<c>Comedy / Drama=Dramedy</c>) wins; otherwise each
+    /// name is mapped on its own. The table is never tried on a whole field: "Action / Adventure"
+    /// is two genres, not TMDb's "Action &amp; Adventure".
+    /// </summary>
+    private IEnumerable<string> MapField(string field)
+        => _custom.TryGetValue(MatchKey(field), out var targets) ? targets : SplitOnSlashes(field).SelectMany(Map);
 
     /// <summary>
     /// Maps one name, in one step. A custom mapping wins; otherwise the table's name is used,

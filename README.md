@@ -221,9 +221,14 @@ and with all three off the NFO files are written exactly as before.
   the languages it lists, is written under the name TMDb uses for it in that language. That is also
   what Jellyfin fetches from TMDb for a library set to that language, so both sources agree. Matching
   ignores case, accents, spaces and punctuation. Genres the table does not know are kept as sent.
+  Several genres in one field, separated by a slash (`Comedy / Drama`), are treated as separate
+  genres, because Jellyfin splits them on the slash as well.
 - **Custom genre mappings**: one `name=genre` per line, for typos and names the table lacks. They are
-  checked first and also work without a language. `Dramedy=Comedy, Drama` writes two genres;
-  `Unwanted=` drops the genre. A target is not mapped again, except that a genre the table knows is
+  checked first and also work without a language. `Dramedy=Comedy, Drama` writes two genres
+  (a slash works like the comma); `Unwanted=` drops the genre. A name with a slash, such as
+  `Comedy / Drama=Dramedy`, applies when the provider sends exactly those genres, in that order, as
+  one field; in any other case each genre between the slashes is mapped on its own.
+  A target is not mapped again, except that a genre the table knows is
   written the way that genre is written: under the table's name for the chosen language, or under
   that name's own mapping if it has one. To keep a name the table would replace,
   map it to itself and nothing else (`Comedy=Comedy`); to write another name instead of the table's,
@@ -239,7 +244,9 @@ the movie, and again when it adds a STRM file to a movie that already exists, su
 (unless the provider's details for it cannot be fetched). That write replaces the movie's NFO, so
 these settings then apply to that movie too, without a dry run. All other existing items get them
 only through **Rewrite Genres** in the same section. It applies the saved settings to the movie and
-series NFOs this plugin wrote earlier and changes only their genre lines. Files that do not look
+series NFOs this plugin wrote earlier and changes only their genre lines.
+A file from which Jellyfin already reads the wanted genres is left as it is, also when they share one
+line (`Comedy / Drama`), so Jellyfin does not have to read those items again. Files that do not look
 exactly like this plugin's own, or cannot be read, are skipped and counted, and so are folders with
 two NFOs whose names differ only in case. It cannot tell the plugin's file from a hand edit that
 kept its exact layout, so start with a dry run. Each file is replaced through a temporary file, and
