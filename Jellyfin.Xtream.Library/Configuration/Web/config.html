@@ -379,6 +379,34 @@
                                 </button>
                                 <span id="metadataCacheStatus" style="margin-left: 10px;"></span>
                             </div>
+                            <div class="inputContainer" style="margin-top: 1.5em;">
+                                <label class="inputLabel inputLabelUnfocused" for="selGenreLanguage">Genre names</label>
+                                <select is="emby-select" id="selGenreLanguage" name="GenreLanguage">
+                                    <option value="">As the provider sends them</option>
+                                    <option value="en">English</option>
+                                    <option value="nl">Dutch</option>
+                                </select>
+                                <div class="fieldDescription">
+                                    Providers often send genres in several languages, so one genre shows up as Comedy, Komödie and Comédie. With a language chosen, genres the plugin knows are written under the name TMDb uses in that language, which is also what Jellyfin fetches from TMDb when the library uses that language. Genres it does not know are kept as sent; use the mappings below for those. Applies to NFO files written from now on, for new movies and series.
+                                </div>
+                            </div>
+                            <div class="inputContainer">
+                                <label class="inputLabel inputLabelUnfocused" for="txtGenreMappings">Custom genre mappings (one per line)</label>
+                                <textarea is="emby-textarea" id="txtGenreMappings" rows="4"
+                                          placeholder="Sci Fi=Science Fiction&#10;Stand-up=Comedy&#10;Unwanted="></textarea>
+                                <div class="fieldDescription">
+                                    <code>name=genre</code>, checked before the built-in names and also used when no language is chosen. Matching ignores case, accents, spaces and punctuation. Several genres after the <code>=</code> are separated by commas; nothing after it drops the genre.
+                                </div>
+                            </div>
+                            <div class="checkboxContainer checkboxContainer-withDescription">
+                                <label class="emby-checkbox-label">
+                                    <input is="emby-checkbox" type="checkbox" id="chkOmitGenresWhenTmdbIdKnown" name="OmitGenresWhenTmdbIdKnown" />
+                                    <span>Let Jellyfin supply genres when a TMDb id is known</span>
+                                </label>
+                                <div class="fieldDescription checkboxFieldDescription">
+                                    Leaves the provider's genres out of the NFO of a movie or series that has a TMDb id. Jellyfin only fills in fields the NFO leaves empty, so this is the only way its metadata providers (TMDb, in the library's language) get to set the genres. Items without a TMDb id keep the provider's genres, with the settings above applied. Like the settings above, this applies to NFO files written from now on: the sync does not rewrite the NFO of a movie or series it already created.
+                                </div>
+                            </div>
                             <div class="checkboxContainer checkboxContainer-withDescription" style="margin-top: 1.5em;">
                                 <label class="emby-checkbox-label">
                                     <input is="emby-checkbox" type="checkbox" id="chkEnableLibraryBadge" name="EnableLibraryBadge" />

@@ -46,6 +46,7 @@ A Jellyfin plugin that syncs Xtream VOD, Series, and Live TV content to native J
 - **Manual ID Overrides**: Force specific TMDb/TVDb IDs for content that doesn't match
 - **Language Tag Stripping**: Removes tags like `| EN |`, `[DE]`, `(EN SPOKEN)` for better matching
 - **Folder Name Formatting**: Creates folders like `Movie Name (2023) [tmdbid-12345]` for reliable matching
+- **Genre Names**: Optionally writes provider genres under one name per genre (TMDb's names in English or Dutch), or leaves them to Jellyfin when a TMDb id is known
 
 ### Content Organization
 - **Single Folder Mode**: All movies/series sync to root Movies/Series folder
@@ -209,6 +210,27 @@ For automatic TMDb/TVDb ID lookup:
 3. For content that doesn't match, add manual overrides:
    - Movies: `The Matrix (1999)=603`
    - Series: `Breaking Bad (2008)=81189`
+
+### Genre Names (Optional)
+
+Providers often send genres in a mix of languages, so one genre appears several times in Jellyfin
+(Comedy, Komödie, Comédie). Three settings under **Metadata** deal with that. All are off by default,
+and with all three off the NFO files are written exactly as before.
+
+- **Genre names**: pick a language (English or Dutch). Every genre the built-in table knows, in any of
+  the languages it lists, is written under the name TMDb uses for it in that language. That is also
+  what Jellyfin fetches from TMDb for a library set to that language, so both sources agree. Matching
+  ignores case, accents, spaces and punctuation. Genres the table does not know are kept as sent.
+- **Custom genre mappings**: one `name=genre` per line, for typos and names the table lacks. They are
+  checked first and also work without a language. `Dramedy=Comedy, Drama` writes two genres;
+  `Unwanted=` drops the genre.
+- **Let Jellyfin supply genres when a TMDb id is known**: writes no genres into the NFO of a movie or
+  series that has a TMDb id. Jellyfin only fills fields the NFO leaves empty, so this is the only way
+  its metadata providers can set the genres. Items without a TMDb id keep the provider's genres, with
+  the two settings above applied.
+
+These settings apply to NFO files the sync writes from now on, which is when it creates a movie or
+series. The NFO of an item that already exists is not rewritten.
 
 ### Live TV Setup
 

@@ -17,6 +17,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.Linq;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -51,6 +52,7 @@ public static class NfoWriter
     /// <param name="dateAdded">Optional date the content was added on the provider's catalog.</param>
     /// <param name="posterUrl">Optional remote URL to the poster/cover image. Referenced directly, never downloaded.</param>
     /// <param name="backdropUrl">Optional remote URL to the backdrop/fanart image. Referenced directly, never downloaded.</param>
+    /// <param name="genres">Optional genre settings. Null writes the provider's genres unchanged.</param>
     /// <returns>True if NFO was written, false if no data was available.</returns>
     public static async Task<bool> WriteMovieNfoAsync(
         string nfoPath,
@@ -71,10 +73,12 @@ public static class NfoWriter
         string? youtubeTrailerId = null,
         DateTime? dateAdded = null,
         string? posterUrl = null,
-        string? backdropUrl = null)
+        string? backdropUrl = null,
+        GenreNormalizer? genres = null)
     {
         bool hasMedia = HasUsableData(video, audio);
-        bool hasExtendedMetadata = HasUsableExtendedMetadata(plot, genre, director, cast, country, rating, premiered, youtubeTrailerId, dateAdded) ||
+        var genreNames = GenresToWrite(genre, tmdbId, genres);
+        bool hasExtendedMetadata = HasUsableExtendedMetadata(plot, HasGenres(genre, genreNames, genres), director, cast, country, rating, premiered, youtubeTrailerId, dateAdded) ||
             !string.IsNullOrWhiteSpace(posterUrl) || !string.IsNullOrWhiteSpace(backdropUrl);
 
         // Skip if no provider ID, no media info and no other usable metadata
@@ -96,7 +100,7 @@ public static class NfoWriter
         AppendPlot(sb, plot);
         AppendRating(sb, rating);
         AppendPremiered(sb, premiered);
-        AppendGenres(sb, genre);
+        AppendGenres(sb, genreNames);
         AppendCountry(sb, country);
         AppendDirector(sb, director);
         AppendCast(sb, cast);
@@ -137,6 +141,7 @@ public static class NfoWriter
     /// <param name="rating">Optional rating (0-10 scale).</param>
     /// <param name="posterUrl">Optional remote URL to the poster/cover image. Referenced directly, never downloaded.</param>
     /// <param name="backdropUrl">Optional remote URL to the backdrop/fanart image. Referenced directly, never downloaded.</param>
+    /// <param name="genres">Optional genre settings. Null writes the provider's genres unchanged.</param>
     /// <returns>True if NFO was written, false if no provider IDs or other usable metadata were available.</returns>
     public static async Task<bool> WriteShowNfoAsync(
         string nfoPath,
@@ -150,9 +155,11 @@ public static class NfoWriter
         string? cast = null,
         decimal? rating = null,
         string? posterUrl = null,
-        string? backdropUrl = null)
+        string? backdropUrl = null,
+        GenreNormalizer? genres = null)
     {
-        bool hasExtendedMetadata = HasUsableExtendedMetadata(plot, genre, director, cast, null, null, null, null, null) ||
+        var genreNames = GenresToWrite(genre, tmdbId, genres);
+        bool hasExtendedMetadata = HasUsableExtendedMetadata(plot, HasGenres(genre, genreNames, genres), director, cast, null, null, null, null, null) ||
             IsUsableRating(rating) || !string.IsNullOrWhiteSpace(posterUrl) || !string.IsNullOrWhiteSpace(backdropUrl);
 
         if (!tmdbId.HasValue && !tvdbId.HasValue && !hasExtendedMetadata)
@@ -167,7 +174,7 @@ public static class NfoWriter
 
         AppendPlot(sb, plot);
         AppendRating(sb, rating);
-        AppendGenres(sb, genre);
+        AppendGenres(sb, genreNames);
         AppendDirector(sb, director);
         AppendCast(sb, cast);
         AppendThumb(sb, posterUrl);
@@ -219,7 +226,7 @@ public static class NfoWriter
         DateTime? dateAdded = null,
         string? thumbUrl = null)
     {
-        bool hasExtendedMetadata = HasUsableExtendedMetadata(plot, null, null, null, null, null, premiered, null, dateAdded) ||
+        bool hasExtendedMetadata = HasUsableExtendedMetadata(plot, false, null, null, null, null, premiered, null, dateAdded) ||
             IsUsableRating(rating) || !string.IsNullOrWhiteSpace(thumbUrl);
 
         if (!HasUsableData(video, audio) && !hasExtendedMetadata)
@@ -319,9 +326,20 @@ public static class NfoWriter
         }
     }
 
-    private static void AppendGenres(StringBuilder sb, string? genre)
+    private static IReadOnlyList<string> GenresToWrite(string? genre, int? tmdbId, GenreNormalizer? genres)
+        => genres is null ? SplitCsv(genre).ToList() : genres.GenresFor(genre, tmdbId);
+
+    /// <summary>
+    /// Whether the genres count as metadata worth an NFO. Without genre settings this is the old
+    /// test on the raw text, so output stays the same; with them it is whether any genre is left,
+    /// so an item whose only metadata was a dropped genre gets no title-only NFO.
+    /// </summary>
+    private static bool HasGenres(string? genre, IReadOnlyCollection<string> genreNames, GenreNormalizer? genres)
+        => genres is null ? !string.IsNullOrWhiteSpace(genre) : genreNames.Count > 0;
+
+    private static void AppendGenres(StringBuilder sb, IEnumerable<string> genreNames)
     {
-        foreach (var value in SplitCsv(genre))
+        foreach (var value in genreNames)
         {
             sb.Append("  <genre>").Append(EscapeXml(value)).AppendLine("</genre>");
         }
@@ -462,7 +480,7 @@ public static class NfoWriter
 
     private static bool HasUsableExtendedMetadata(
         string? plot,
-        string? genre,
+        bool hasGenres,
         string? director,
         string? cast,
         string? country,
@@ -472,7 +490,7 @@ public static class NfoWriter
         DateTime? dateAdded)
     {
         return !string.IsNullOrWhiteSpace(plot) ||
-            !string.IsNullOrWhiteSpace(genre) ||
+            hasGenres ||
             !string.IsNullOrWhiteSpace(director) ||
             !string.IsNullOrWhiteSpace(cast) ||
             !string.IsNullOrWhiteSpace(country) ||

@@ -387,6 +387,12 @@ var XtreamLibraryConfig = (function () {
             document.getElementById('txtSyncInterval').value = config.SyncIntervalMinutes || 60;
             document.getElementById('chkTriggerScan').checked = config.TriggerLibraryScan === true;
             document.getElementById('chkEnableMetadataLookup').checked = config.EnableMetadataLookup !== false;
+            // Same rule as the server: a code it has no table for means off.
+            var genreLanguage = String(config.GenreLanguage || '').trim().toLowerCase().split(/[-_]/)[0];
+            document.getElementById('selGenreLanguage').value =
+                ['en', 'nl'].indexOf(genreLanguage) >= 0 ? genreLanguage : '';
+            document.getElementById('txtGenreMappings').value = config.GenreMappings || '';
+            document.getElementById('chkOmitGenresWhenTmdbIdKnown').checked = config.OmitGenresWhenTmdbIdKnown === true;
             document.getElementById('chkEnableLibraryBadge').checked = config.EnableLibraryBadge === true;
             document.getElementById('txtLibraryBadgeText').value = config.LibraryBadgeText || 'IPTV';
             // Same rule as the server: any letter case, anything else is bottom right.
@@ -512,6 +518,9 @@ var XtreamLibraryConfig = (function () {
             config.SyncIntervalMinutes = parseInt(document.getElementById('txtSyncInterval').value) || 60;
             config.TriggerLibraryScan = document.getElementById('chkTriggerScan').checked;
             config.EnableMetadataLookup = document.getElementById('chkEnableMetadataLookup').checked;
+            config.GenreLanguage = document.getElementById('selGenreLanguage').value || '';
+            config.GenreMappings = document.getElementById('txtGenreMappings').value;
+            config.OmitGenresWhenTmdbIdKnown = document.getElementById('chkOmitGenresWhenTmdbIdKnown').checked;
             config.EnableLibraryBadge = document.getElementById('chkEnableLibraryBadge').checked;
             config.LibraryBadgeText = (document.getElementById('txtLibraryBadgeText').value || '').trim() || 'IPTV';
             config.LibraryBadgeCorner = document.getElementById('selLibraryBadgeCorner').value || 'BottomRight';
