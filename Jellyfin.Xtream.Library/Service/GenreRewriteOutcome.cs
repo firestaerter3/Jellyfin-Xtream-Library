@@ -21,7 +21,7 @@ public enum GenreRewriteOutcome
     /// <summary>The genre lines were replaced (or would be, in a dry run).</summary>
     Changed,
 
-    /// <summary>The genres already match the current settings.</summary>
+    /// <summary>The genres Jellyfin reads from the file already match the current settings.</summary>
     Unchanged,
 
     /// <summary>The file is not shaped the way this plugin writes it.</summary>

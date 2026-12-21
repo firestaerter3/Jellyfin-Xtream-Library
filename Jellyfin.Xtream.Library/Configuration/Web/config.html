@@ -387,7 +387,7 @@
                                     <option value="nl">Dutch</option>
                                 </select>
                                 <div class="fieldDescription">
-                                    Providers often send genres in several languages, so one genre shows up as Comedy, Komödie and Comédie. With a language chosen, genres the plugin knows are written under the name TMDb uses in that language, which is also what Jellyfin fetches from TMDb when the library uses that language. Genres it does not know are kept as sent; use the mappings below for those. Applies to NFO files the sync writes from now on: those of new movies and series, and of an existing movie when the sync adds a STRM file to it, such as a new version.
+                                    Providers often send genres in several languages, so one genre shows up as Comedy, Komödie and Comédie. With a language chosen, genres the plugin knows are written under the name TMDb uses in that language, which is also what Jellyfin fetches from TMDb when the library uses that language. Genres it does not know are kept as sent; use the mappings below for those. Several genres in one field, separated by a slash (Comedy / Drama), are treated as separate genres, as Jellyfin does. Applies to NFO files the sync writes from now on: those of new movies and series, and of an existing movie when the sync adds a STRM file to it, such as a new version.
                                 </div>
                             </div>
                             <div class="inputContainer">
@@ -395,7 +395,7 @@
                                 <textarea is="emby-textarea" id="txtGenreMappings" rows="4"
                                           placeholder="Sci Fi=Science Fiction&#10;Stand-up=Comedy&#10;Unwanted="></textarea>
                                 <div class="fieldDescription">
-                                    <code>name=genre</code>, checked before the built-in names and also used when no language is chosen. Matching ignores case, accents, spaces and punctuation. Several genres after the <code>=</code> are separated by commas; nothing after it drops the genre. A target is not mapped again, but a genre the built-in names know is written in the chosen language, or as the mapping of that name says if there is one.
+                                    <code>name=genre</code>, checked before the built-in names and also used when no language is chosen. Matching ignores case, accents, spaces and punctuation. Several genres after the <code>=</code> are separated by commas or slashes; nothing after it drops the genre. A name with a slash (<code>Comedy / Drama=Dramedy</code>) applies when the provider sends exactly those genres in one field. A target is not mapped again, but a genre the built-in names know is written in the chosen language, or as the mapping of that name says if there is one.
                                 </div>
                             </div>
                             <div class="checkboxContainer checkboxContainer-withDescription">
@@ -409,7 +409,7 @@
                             </div>
                             <div style="margin-top: 1em;">
                                 <div class="fieldDescription" style="margin-bottom: 0.5em;">
-                                    <strong>Rewrite genres in existing NFO files.</strong> Applies the saved genre settings to the movie and series NFO files this plugin wrote earlier. Only the genre lines change; files that do not look like this plugin's own, or cannot be read, are skipped and counted. Running it again changes nothing. Jellyfin picks up the new genres at its next refresh of those items; with the TMDb option on, that refresh must replace all metadata for TMDb to fill them in. Start with a dry run, or a limit of 1, and check the result.
+                                    <strong>Rewrite genres in existing NFO files.</strong> Applies the saved genre settings to the movie and series NFO files this plugin wrote earlier. Only the genre lines change, and only in files from which Jellyfin would read other genres than the settings give; files that do not look like this plugin's own, or cannot be read, are skipped and counted. Running it again changes nothing. Jellyfin picks up the new genres at its next refresh of those items; with the TMDb option on, that refresh must replace all metadata for TMDb to fill them in. Start with a dry run, or a limit of 1, and check the result.
                                 </div>
                                 <div class="checkboxContainer">
                                     <label class="emby-checkbox-label">

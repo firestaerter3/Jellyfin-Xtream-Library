@@ -187,9 +187,32 @@ public class GenreNormalizerTests : IDisposable
     }
 
     [Theory]
+    [InlineData("Komödie / Drame", "Comedy,Drama")]
+    [InlineData("Komödie/Drame", "Comedy,Drama")]
+    [InlineData("/ Komödie // Mockumentary /", "Comedy,Mockumentary")]
+    [InlineData("Azione, Komödie / Drame, Krimi", "Action,Comedy,Drama,Crime")]
+    [InlineData("Comedy / Drama, Komödie / Krimi", "Comedy,Drama,Crime")]
+    public void Normalize_SplitsOnSlashes_LikeJellyfin(string genre, string expected)
+    {
+        GenreNormalizer.Create("en", null, false)!.Normalize(genre).Should().Equal(expected.Split(','));
+    }
+
+    [Theory]
+    [InlineData("Action / Adventure", "Action,Adventure")]
+    [InlineData("War / Politics", "War,Politics")]
+    [InlineData("Action & Adventure", "Action & Adventure")]
+    public void Normalize_ASlashSeparates_WhereOtherPunctuationIsIgnored(string genre, string expected)
+    {
+        // Without its punctuation "Action / Adventure" looks like TMDb's "Action & Adventure", but
+        // Jellyfin reads it as two genres.
+        GenreNormalizer.Create("en", null, false)!.Normalize(genre).Should().Equal(expected.Split(','));
+    }
+
+    [Theory]
     [InlineData(null)]
     [InlineData("")]
     [InlineData(" , ,")]
+    [InlineData(" / , /")]
     public void Normalize_NothingUsable_ReturnsEmpty(string? genre)
     {
         GenreNormalizer.Create("en", null, false)!.Normalize(genre).Should().BeEmpty();
@@ -330,6 +353,72 @@ public class GenreNormalizerTests : IDisposable
     }
 
     [Fact]
+    public void CustomMappings_ApplyToEachPartBetweenSlashes()
+    {
+        GenreNormalizer.Create("en", "Mockumentary=Comedy\nUnwanted=", false)!
+            .Normalize("Mockumentary / Unwanted / Krimi")
+            .Should().Equal("Comedy", "Crime");
+    }
+
+    [Theory]
+    [InlineData("Comedy / Drama", "Dramedy")]
+    [InlineData("comedy/drama", "Dramedy")]
+    [InlineData("Krimi, Comedy / Drama", "Crime,Dramedy")]
+    [InlineData("Comedy / Drama / Krimi", "Comedy,Drama,Crime")]
+    [InlineData("Drama / Comedy", "Drama,Comedy")]
+    [InlineData("Comedy, Drama", "Comedy,Drama")]
+    [InlineData("Comedy Drama", "Comedy Drama")]
+    public void CustomMappings_ANameWithASlash_MatchesTheWholeFieldOnly(string genre, string expected)
+    {
+        GenreNormalizer.Create("en", "Comedy / Drama=Dramedy", false)!.Normalize(genre).Should().Equal(expected.Split(','));
+    }
+
+    [Fact]
+    public void CustomMappings_ANameWithASlash_CanDropTheWholeField()
+    {
+        GenreNormalizer.Create("en", "Comedy / Drama=", false)!.Normalize("Comedy / Drama, Krimi").Should().Equal("Crime");
+    }
+
+    [Fact]
+    public void CustomMappings_ANameWithoutASlash_DoesNotMatchAFieldWithOne()
+    {
+        GenreNormalizer.Create("en", "Action & Adventure=Blockbuster", false)!
+            .Normalize("Action / Adventure")
+            .Should().Equal("Action", "Adventure");
+    }
+
+    [Theory]
+    [InlineData(null, "Comédie,Drama")]
+    [InlineData("en", "Comedy,Drama")]
+    public void CustomMappings_ATargetWithASlash_IsSeveralGenres(string? language, string expected)
+    {
+        GenreNormalizer.Create(language, "Dramedy=Comédie / Drama", false)!.Normalize("Dramedy").Should().Equal(expected.Split(','));
+    }
+
+    [Theory]
+    [InlineData("Dramedy=Comedy / Drama")]
+    [InlineData("Comedy / Drama=Dramedy")]
+    [InlineData("Comedy / Drama=Comedy / Drama")]
+    [InlineData("Comedy / Drama=Comedy Drama")]
+    [InlineData("Comedy / Drama=Dramedy\nDramedy=Comedy / Drama\nMockumentary=Comedy / Unknown")]
+    public void Normalize_WithSlashes_OutputHasNoneAndMapsToItself(string mappings)
+    {
+        foreach (var language in new[] { null, "en", "nl" })
+        {
+            var normalizer = GenreNormalizer.Create(language, mappings, false)!;
+            foreach (var genre in new[] { "Comedy / Drama", "Drama / Comédie / Unknown", "Mockumentary / Krimi", "Action / Adventure" })
+            {
+                var first = normalizer.Normalize(genre);
+                first.Should().NotContain(name => name.Contains('/'));
+                if (!mappings.Contains('\n'))
+                {
+                    normalizer.Normalize(string.Join(",", first)).Should().Equal(first);
+                }
+            }
+        }
+    }
+
+    [Fact]
     public void SymbolOnlyNames_AreKeptAndCanBeMapped()
     {
         GenreNormalizer.Create("en", "Favorites=\u2b50\n\u2605=Drama", false)!
@@ -393,6 +482,19 @@ public class GenreNormalizerTests : IDisposable
         var text = await File.ReadAllTextAsync(withNull);
         text.Should().Be(await File.ReadAllTextAsync(withoutArg));
         Genres(text).Should().Equal("Komödie", "Comedy", "Drama");
+    }
+
+    [Fact]
+    public async Task Nfo_WithoutSettings_KeepsAFieldWithSlashesAsSent()
+    {
+        var movie = Path.Combine(_tempDirectory, "movie.nfo");
+        var show = Path.Combine(_tempDirectory, "tvshow.nfo");
+
+        await NfoWriter.WriteMovieNfoAsync(movie, "Movie", null, null, null, null, null, CancellationToken.None, genre: "Komödie / Drama, Krimi", genres: null);
+        await NfoWriter.WriteShowNfoAsync(show, "Show", null, null, CancellationToken.None, genre: "Komödie / Drama, Krimi", genres: null);
+
+        Genres(await File.ReadAllTextAsync(movie)).Should().Equal("Komödie / Drama", "Krimi");
+        Genres(await File.ReadAllTextAsync(show)).Should().Equal("Komödie / Drama", "Krimi");
     }
 
     [Fact]

@@ -86,6 +86,82 @@ public class NfoGenreRewriterTests : IDisposable
         NfoGenreRewriter.RewriteFile(path, "movie", genres, dryRun: false).Should().Be(GenreRewriteOutcome.Unchanged);
     }
 
+    [Theory]
+    [InlineData("Comedy / Drama")]
+    [InlineData("Comedy/Drama, Crime")]
+    [InlineData("Comedy / Drama, Drama / Crime")]
+    [InlineData("Comedy / comedy /")]
+    [InlineData("Action / Adventure")]
+    public async Task RewriteFile_JellyfinAlreadyReadsTheWantedGenres_IsUnchanged(string genre)
+    {
+        var path = await WriteMovieAsync("Movie A (2001)", genre: genre, tmdbId: null);
+        var before = await File.ReadAllBytesAsync(path);
+
+        NfoGenreRewriter.RewriteFile(path, "movie", English(), dryRun: false).Should().Be(GenreRewriteOutcome.Unchanged);
+
+        (await File.ReadAllBytesAsync(path)).Should().Equal(before);
+    }
+
+    [Theory]
+    [InlineData("Komödie / Drama", "Comedy,Drama")]
+    [InlineData("Comedy / Drama, Krimi", "Comedy,Drama,Crime")]
+    [InlineData("comedy / Drama", "Comedy,Drama")]
+    [InlineData("Comedy / Drama / Komödie", "Comedy,Drama")]
+    [InlineData("Mocku-mentary / Mockumentary", "Mocku-mentary")]
+    public async Task RewriteFile_JellyfinReadsOtherGenres_IsRewrittenOnce(string genre, string expected)
+    {
+        // The last case: Jellyfin ignores only case when it drops duplicates, so it shows both
+        // names, while the plugin writes one.
+        var path = await WriteMovieAsync("Movie A (2001)", genre: genre, tmdbId: null);
+
+        NfoGenreRewriter.RewriteFile(path, "movie", English(), dryRun: false).Should().Be(GenreRewriteOutcome.Changed);
+
+        var afterFirst = await File.ReadAllBytesAsync(path);
+        Genres(afterFirst).Should().Equal(expected.Split(','));
+        NfoGenreRewriter.RewriteFile(path, "movie", English(), dryRun: false).Should().Be(GenreRewriteOutcome.Unchanged);
+        (await File.ReadAllBytesAsync(path)).Should().Equal(afterFirst);
+    }
+
+    [Theory]
+    [InlineData("Comedy / Drama=Dramedy", "Dramedy,Crime")]
+    [InlineData("Comedy / Drama=", "Crime")]
+    [InlineData("Krimi=Thriller / Mystery", "Comedy,Drama,Thriller,Mystery")]
+    public async Task RewriteFile_MappingWithASlash_IsAppliedOnce(string mapping, string expected)
+    {
+        var genres = GenreNormalizer.Create("en", mapping, false)!;
+        var path = await WriteMovieAsync("Movie A (2001)", genre: "Comedy / Drama, Krimi", tmdbId: null);
+
+        NfoGenreRewriter.RewriteFile(path, "movie", genres, dryRun: false).Should().Be(GenreRewriteOutcome.Changed);
+
+        Genres(await File.ReadAllBytesAsync(path)).Should().Equal(expected.Split(','));
+        NfoGenreRewriter.RewriteFile(path, "movie", genres, dryRun: false).Should().Be(GenreRewriteOutcome.Unchanged);
+    }
+
+    [Theory]
+    [InlineData("en", null)]
+    [InlineData("nl", null)]
+    [InlineData(null, "Comedy / Drama=Dramedy")]
+    [InlineData("en", "Comedy / Drama=Dramedy\nUnwanted=")]
+    [InlineData("en", "Mockumentary=Comedy / Documentary")]
+    public async Task FieldsWithSlashes_SyncAndRewriteAgree(string? language, string? mappings)
+    {
+        var genres = GenreNormalizer.Create(language, mappings, false)!;
+        const string sent = "Comedy / Drama, Komödie/Krimi / Unwanted, Mockumentary / Action";
+
+        // What the sync writes with the settings on is left alone by a rewrite.
+        var show = Path.Combine(_root, "synced.nfo");
+        await NfoWriter.WriteShowNfoAsync(show, "Show A", null, null, CancellationToken.None, genre: sent, genres: genres);
+        var synced = await File.ReadAllBytesAsync(show);
+        NfoGenreRewriter.RewriteFile(show, "tvshow", genres, dryRun: false).Should().Be(GenreRewriteOutcome.Unchanged);
+        (await File.ReadAllBytesAsync(show)).Should().Equal(synced);
+
+        // An NFO written before the settings were on gets the same genres, and only once.
+        var old = await WriteShowAsync("Show B", genre: sent);
+        NfoGenreRewriter.RewriteFile(old, "tvshow", genres, dryRun: false).Should().Be(GenreRewriteOutcome.Changed);
+        Genres(await File.ReadAllBytesAsync(old)).Should().Equal(Genres(synced));
+        NfoGenreRewriter.RewriteFile(old, "tvshow", genres, dryRun: false).Should().Be(GenreRewriteOutcome.Unchanged);
+    }
+
     [Fact]
     public async Task RewriteFile_TmdbOption_RemovesGenresWhenTheNfoHasAUsableTmdbId()
     {
@@ -98,6 +174,20 @@ public class NfoGenreRewriterTests : IDisposable
         doc.Root!.Elements("genre").Should().BeEmpty();
         doc.Root!.Element("uniqueid")!.Value.Should().Be("603");
         doc.Root!.Element("title")!.Value.Should().Be("Movie A (2001)");
+    }
+
+    [Fact]
+    public async Task RewriteFile_TmdbOption_WithSlashes_OnlyTouchesTheNfoWithAnId()
+    {
+        var genres = GenreNormalizer.Create(null, null, true)!;
+        var withId = await WriteMovieAsync("Movie A (2001)", genre: "Comedy / Drama", tmdbId: 603);
+        var withoutId = await WriteMovieAsync("Movie B (2002)", genre: "Comedy / Drama", tmdbId: null);
+
+        NfoGenreRewriter.RewriteFile(withId, "movie", genres, dryRun: false).Should().Be(GenreRewriteOutcome.Changed);
+        NfoGenreRewriter.RewriteFile(withoutId, "movie", genres, dryRun: false).Should().Be(GenreRewriteOutcome.Unchanged);
+
+        Genres(await File.ReadAllBytesAsync(withId)).Should().BeEmpty();
+        Genres(await File.ReadAllBytesAsync(withoutId)).Should().Equal("Comedy / Drama");
     }
 
     [Fact]
