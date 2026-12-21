@@ -55,13 +55,15 @@ public static class NfoGenreRewriter
     private static readonly Regex GenreLine = new(@"^  <genre>[^<\r\n]*</genre>\r?\n?$", RegexOptions.CultureInvariant);
 
     // Every element NfoWriter has ever written under these roots (checked against its history).
-    private static readonly HashSet<string> MovieElements = new(StringComparer.Ordinal)
+    // and in the order it writes them in. A file with anything else, or in another order, was
+    // not written by it, or was edited by hand, and is left alone.
+    private static readonly string[] MovieElements =
     {
         "title", "year", "plot", "rating", "premiered", "genre", "country", "director", "actor",
         "thumb", "fanart", "trailer", "uniqueid", "dateadded", "fileinfo",
     };
 
-    private static readonly HashSet<string> ShowElements = new(StringComparer.Ordinal)
+    private static readonly string[] ShowElements =
     {
         "title", "plot", "rating", "genre", "director", "actor", "thumb", "fanart", "uniqueid",
     };
@@ -255,11 +257,12 @@ public static class NfoGenreRewriter
     /// <returns>Changed, or why the file was left alone.</returns>
     internal static GenreRewriteOutcome Replace(string path, byte[] original, bool hasBom, byte[] body)
     {
-        // A fresh random name, created with CreateNew: it never opens an existing file or a link
+        // A fresh random name of fixed length (a long NFO name plus a suffix could pass the file
+        // system's name limit), created with CreateNew: it never opens an existing file or a link
         // someone left at a predictable name.
         string tempPath = Path.Combine(
             Path.GetDirectoryName(path)!,
-            "." + Path.GetFileName(path) + "." + Guid.NewGuid().ToString("N", CultureInfo.InvariantCulture) + ".tmp");
+            "." + Guid.NewGuid().ToString("N", CultureInfo.InvariantCulture) + ".genres.tmp");
         try
         {
             using (var stream = new FileStream(tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
@@ -296,10 +299,11 @@ public static class NfoGenreRewriter
     {
         foreach (var dir in Folders(moviesRoot, result))
         {
-            string nfo = Path.Combine(dir, Path.GetFileName(dir) + ".nfo");
-            if (File.Exists(nfo) && HasStrm(dir, SearchOption.TopDirectoryOnly, result))
+            var files = FileNames(dir, result);
+            string name = Path.GetFileName(dir) + ".nfo";
+            if (files.Contains(name) && files.Any(f => f.EndsWith(".strm", StringComparison.OrdinalIgnoreCase)))
             {
-                yield return nfo;
+                yield return Path.Combine(dir, name);
             }
         }
     }
@@ -311,11 +315,27 @@ public static class NfoGenreRewriter
     {
         foreach (var dir in Folders(seriesRoot, result))
         {
-            string nfo = Path.Combine(dir, "tvshow.nfo");
-            if (File.Exists(nfo) && HasStrm(dir, SearchOption.AllDirectories, result))
+            if (FileNames(dir, result).Contains("tvshow.nfo") && HasStrmBelow(dir, result))
             {
-                yield return nfo;
+                yield return Path.Combine(dir, "tvshow.nfo");
             }
+        }
+    }
+
+    /// <summary>
+    /// The names of the files directly in a folder. A folder that cannot be listed is counted,
+    /// so a file in it is not missed without a trace.
+    /// </summary>
+    private static HashSet<string> FileNames(string dir, GenreRewriteResult result)
+    {
+        try
+        {
+            return Directory.GetFiles(dir).Select(f => Path.GetFileName(f)).ToHashSet(StringComparer.Ordinal);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            result.NoteFolder("Unreadable");
+            return new HashSet<string>(StringComparer.Ordinal);
         }
     }
 
@@ -328,6 +348,12 @@ public static class NfoGenreRewriter
         if (!Directory.Exists(root))
         {
             result.NoteFolder("Missing");
+            yield break;
+        }
+
+        if (IsLink(root))
+        {
+            result.NoteFolder("Link");
             yield break;
         }
 
@@ -375,11 +401,18 @@ public static class NfoGenreRewriter
         }
     }
 
-    private static bool HasStrm(string dir, SearchOption option, GenreRewriteResult result)
+    private static bool HasStrmBelow(string dir, GenreRewriteResult result)
     {
+        // Not through linked folders, the same as the walk itself.
+        var options = new EnumerationOptions
+        {
+            RecurseSubdirectories = true,
+            AttributesToSkip = FileAttributes.ReparsePoint,
+            IgnoreInaccessible = false,
+        };
         try
         {
-            return Directory.EnumerateFiles(dir, "*.strm", option).Any();
+            return Directory.EnumerateFiles(dir, "*.strm", options).Any();
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -396,9 +429,10 @@ public static class NfoGenreRewriter
     }
 
     /// <summary>
-    /// Whether the document holds only what NfoWriter writes: the root without attributes, only
-    /// its own element names directly below, and no comments, CDATA, processing instructions or
-    /// document type anywhere.
+    /// Whether the document holds only what NfoWriter writes: the root without attributes, its
+    /// own element names directly below, starting with the title and in the order it writes them,
+    /// and no comments, CDATA, processing instructions or document type anywhere. This cannot
+    /// tell the plugin's own file from a hand edit that kept that exact shape.
     /// </summary>
     private static bool ShapedLikeOurs(XDocument doc, string rootElement)
     {
@@ -415,8 +449,26 @@ public static class NfoGenreRewriter
             return false;
         }
 
-        var allowed = rootElement == "movie" ? MovieElements : ShowElements;
-        return root.Elements().All(e => e.Name.Namespace == XNamespace.None && allowed.Contains(e.Name.LocalName));
+        var order = rootElement == "movie" ? MovieElements : ShowElements;
+        var children = root.Elements().ToList();
+        if (children.Count == 0 || children[0].Name != XName.Get("title"))
+        {
+            return false;
+        }
+
+        int last = -1;
+        foreach (var child in children)
+        {
+            int index = child.Name.Namespace == XNamespace.None ? Array.IndexOf(order, child.Name.LocalName) : -1;
+            if (index < last || index < 0)
+            {
+                return false;
+            }
+
+            last = index;
+        }
+
+        return true;
     }
 
     /// <summary>

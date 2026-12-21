@@ -298,8 +298,9 @@ public sealed class GenreNormalizer
     /// <summary>
     /// Writes a custom target the table knows under the table's name for the language, so a
     /// mapping to "Comedy" in a Dutch setup writes "Komedie" and the result maps to itself. A
-    /// target is left as written when the table's name has a custom mapping of its own: there
-    /// the user chose to keep a name the table would replace (<c>Komedie=Comedy</c>).
+    /// target is left as written when it, or the table's name for it, has a custom mapping of its
+    /// own: there the user chose to keep a name the table would replace (<c>Comedy=Comedy</c>,
+    /// <c>Komedie=Comedy</c>).
     /// </summary>
     private static void CanonicalTargets(Dictionary<string, string[]> custom, string language)
     {
@@ -307,7 +308,8 @@ public sealed class GenreNormalizer
         {
             custom[matchKey] = custom[matchKey]
                 .Select(target =>
-                    Aliases.TryGetValue(MatchKey(target), out var entry)
+                    !custom.ContainsKey(MatchKey(target))
+                    && Aliases.TryGetValue(MatchKey(target), out var entry)
                     && !custom.ContainsKey(MatchKey(entry.NameIn(language)))
                         ? entry.NameIn(language)
                         : target)

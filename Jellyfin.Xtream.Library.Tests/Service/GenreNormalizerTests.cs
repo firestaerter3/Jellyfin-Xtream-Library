@@ -250,6 +250,14 @@ public class GenreNormalizerTests : IDisposable
     }
 
     [Fact]
+    public void CustomMappings_ANameMappedToItselfIsKept()
+    {
+        var normalizer = GenreNormalizer.Create("nl", "Comedy=Comedy", false)!;
+        normalizer.Normalize("Comedy").Should().Equal("Comedy");
+        normalizer.Normalize("Komedie").Should().Equal("Komedie");
+    }
+
+    [Fact]
     public void CustomMappings_ATargetTheTableKnowsIsWrittenInTheLanguage()
     {
         var normalizer = GenreNormalizer.Create("nl", "Mockumentary=Comedy", false)!;
