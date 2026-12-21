@@ -387,6 +387,12 @@ var XtreamLibraryConfig = (function () {
             document.getElementById('txtSyncInterval').value = config.SyncIntervalMinutes || 60;
             document.getElementById('chkTriggerScan').checked = config.TriggerLibraryScan === true;
             document.getElementById('chkEnableMetadataLookup').checked = config.EnableMetadataLookup !== false;
+            // Same rule as the server: a code it has no table for means off.
+            var genreLanguage = String(config.GenreLanguage || '').trim().toLowerCase().split(/[-_]/)[0];
+            document.getElementById('selGenreLanguage').value =
+                ['en', 'nl'].indexOf(genreLanguage) >= 0 ? genreLanguage : '';
+            document.getElementById('txtGenreMappings').value = config.GenreMappings || '';
+            document.getElementById('chkOmitGenresWhenTmdbIdKnown').checked = config.OmitGenresWhenTmdbIdKnown === true;
             document.getElementById('chkEnableLibraryBadge').checked = config.EnableLibraryBadge === true;
             document.getElementById('txtLibraryBadgeText').value = config.LibraryBadgeText || 'IPTV';
             // Same rule as the server: any letter case, anything else is bottom right.
@@ -512,6 +518,9 @@ var XtreamLibraryConfig = (function () {
             config.SyncIntervalMinutes = parseInt(document.getElementById('txtSyncInterval').value) || 60;
             config.TriggerLibraryScan = document.getElementById('chkTriggerScan').checked;
             config.EnableMetadataLookup = document.getElementById('chkEnableMetadataLookup').checked;
+            config.GenreLanguage = document.getElementById('selGenreLanguage').value || '';
+            config.GenreMappings = document.getElementById('txtGenreMappings').value;
+            config.OmitGenresWhenTmdbIdKnown = document.getElementById('chkOmitGenresWhenTmdbIdKnown').checked;
             config.EnableLibraryBadge = document.getElementById('chkEnableLibraryBadge').checked;
             config.LibraryBadgeText = (document.getElementById('txtLibraryBadgeText').value || '').trim() || 'IPTV';
             config.LibraryBadgeCorner = document.getElementById('selLibraryBadgeCorner').value || 'BottomRight';
@@ -2387,6 +2396,79 @@ var XtreamLibraryConfig = (function () {
         });
     },
 
+    // One line of counts for the genre rewrite. Skip reasons come from the server's enum names.
+    genreRewriteSummary: function (data) {
+        var parts = [
+            (data.DryRun ? 'Dry run: ' : '') + 'scanned ' + (data.Scanned || 0),
+            (data.DryRun ? 'would change ' : 'changed ') + (data.Changed || 0),
+            'unchanged ' + (data.Unchanged || 0)
+        ];
+        var skipped = data.Skipped || {};
+        Object.keys(skipped).sort().forEach(function (reason) {
+            parts.push('skipped (' + reason.replace(/^Skipped/, '') + ') ' + skipped[reason]);
+        });
+        if (data.StoppedAtLimit) {
+            parts.push('stopped at the limit');
+        }
+        if (data.StoppedForSync) {
+            parts.push('stopped because a sync started');
+        }
+        var folders = data.FolderProblems || {};
+        Object.keys(folders).sort().forEach(function (reason) {
+            parts.push('folders not walked (' + reason + ') ' + folders[reason]);
+        });
+        return parts.join(', ') + '.';
+    },
+
+    // A whole number of files, 0 meaning no limit; null for anything else (empty, negative,
+    // fractional, text).
+    parseGenreRewriteLimit: function (value) {
+        var text = String(value === undefined || value === null ? '' : value).trim();
+        return /^[0-9]+$/.test(text) ? parseInt(text, 10) : null;
+    },
+
+    rewriteGenres: function () {
+        var statusSpan = document.getElementById('genreRewriteStatus');
+        var dryRun = document.getElementById('chkGenreRewriteDryRun').checked;
+        var limit = XtreamLibraryConfig.parseGenreRewriteLimit(document.getElementById('txtGenreRewriteLimit').value);
+        if (limit === null) {
+            // Never fall back to "no limit": a trial with a mistyped limit would rewrite everything.
+            statusSpan.innerHTML = '<span style="color: red;">Enter a whole number of files, or 0 for no limit.</span>';
+            return;
+        }
+        var scope = document.getElementById('selGenreRewriteScope').value || 'All';
+        if (!dryRun && !window.confirm('Rewrite the genre lines of existing NFO files with the saved genre settings?'
+            + (limit > 0 ? ' At most ' + limit + ' files are changed.' : ''))) {
+            return;
+        }
+        statusSpan.innerHTML = '<span style="color: orange;">Working...</span>';
+        var query = 'dryRun=' + dryRun + '&limit=' + limit + '&scope=' + encodeURIComponent(scope);
+        fetch(ApiClient.getUrl('XtreamLibrary/RewriteGenres') + '?' + query, {
+            method: 'POST',
+            headers: {
+                'Authorization': 'MediaBrowser Token=' + ApiClient.accessToken()
+            }
+        }).then(function (response) {
+            return response.json().then(function (data) {
+                return { ok: response.ok, data: data };
+            });
+        }).then(function (r) {
+            if (r.ok) {
+                var files = (r.data.ChangedFiles || []).length > 0
+                    ? '<br>' + r.data.ChangedFiles.map(XtreamLibraryConfig.escapeHtml).join('<br>')
+                    : '';
+                statusSpan.innerHTML = '<span style="color: green;">'
+                    + XtreamLibraryConfig.escapeHtml(XtreamLibraryConfig.genreRewriteSummary(r.data)) + '</span>' + files;
+            } else {
+                statusSpan.innerHTML = '<span style="color: red;">'
+                    + XtreamLibraryConfig.escapeHtml((r.data && r.data.Message) || 'Failed.') + '</span>';
+            }
+        }).catch(function (error) {
+            console.error('RewriteGenres error:', error);
+            statusSpan.innerHTML = '<span style="color: red;">Failed: ' + XtreamLibraryConfig.escapeHtml(error.message || 'Check console for details') + '</span>';
+        });
+    },
+
     // Built from the saved provider, because that is what the server deletes: the folder under
     // the saved LibraryPath. The form may hold an edit that has not been saved yet.
     cleanConfirmMessage: function (folder, saved) {
@@ -3108,6 +3190,14 @@ function initXtreamLibraryConfig() {
         btnClearMetadataCache.addEventListener('click', function (e) {
             e.preventDefault();
             XtreamLibraryConfig.clearMetadataCache();
+        });
+    }
+
+    var btnRewriteGenres = document.getElementById('btnRewriteGenres');
+    if (btnRewriteGenres) {
+        btnRewriteGenres.addEventListener('click', function (e) {
+            e.preventDefault();
+            XtreamLibraryConfig.rewriteGenres();
         });
     }
 

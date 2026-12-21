@@ -126,6 +126,26 @@ public class PluginConfiguration : BasePluginConfiguration
     /// </summary>
     public int MetadataParallelism { get; set; } = 3;
 
+    /// <summary>
+    /// Gets or sets the language genre names are written in ("en" or "nl"). Provider genres the
+    /// built-in table knows are replaced by TMDb's name for that genre in this language. Empty
+    /// (the default) writes the provider's genres unchanged.
+    /// </summary>
+    public string GenreLanguage { get; set; } = string.Empty;
+
+    /// <summary>
+    /// Gets or sets custom genre mappings, one <c>name=target</c> per line. They apply before the
+    /// built-in table, also when no genre language is set. An empty target drops the genre.
+    /// </summary>
+    public string GenreMappings { get; set; } = string.Empty;
+
+    /// <summary>
+    /// Gets or sets a value indicating whether movie and series NFOs get no genres when the item
+    /// has a TMDb id, so Jellyfin's metadata providers supply them. Jellyfin only fills a field
+    /// the NFO left empty, so genres in the NFO would always win.
+    /// </summary>
+    public bool OmitGenresWhenTmdbIdKnown { get; set; }
+
     // =====================
     // Live TV Settings
     // =====================

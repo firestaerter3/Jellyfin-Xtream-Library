@@ -48,6 +48,7 @@ namespace Jellyfin.Xtream.Library.Api;
 public class SyncController : ControllerBase
 {
     private static readonly Regex YearInParensRegex = new(@"\(\d{4}\)", RegexOptions.Compiled);
+    private static readonly SemaphoreSlim GenreRewriteLock = new(1, 1);
     private readonly StrmSyncService _syncService;
     private readonly IXtreamClient _client;
     private readonly IDispatcharrClient _dispatcharrClient;
@@ -627,6 +628,69 @@ public class SyncController : ControllerBase
     }
 
     /// <summary>
+    /// Rewrites the genre lines of movie and series NFOs the sync wrote earlier, using the current
+    /// genre settings. Runs only when asked, never on its own. Defaults to a dry run.
+    /// </summary>
+    /// <param name="dryRun">When true (the default), report what would change and write nothing.</param>
+    /// <param name="limit">Stop after this many changed files; 0 (the default) means no limit.</param>
+    /// <param name="scope">All, Movies or Series.</param>
+    /// <param name="cancellationToken">Request cancellation.</param>
+    /// <returns>Counts of scanned, changed, unchanged and skipped files.</returns>
+    [HttpPost("RewriteGenres")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status409Conflict)]
+    public async Task<ActionResult> RewriteGenres(
+        [FromQuery] bool dryRun = true,
+        [FromQuery] int limit = 0,
+        [FromQuery] GenreRewriteScope scope = GenreRewriteScope.All,
+        CancellationToken cancellationToken = default)
+    {
+        var config = TryGetConfig();
+        if (config == null)
+        {
+            return BadRequest(new { Success = false, Message = "Plugin not initialized." });
+        }
+
+        var genres = GenreNormalizer.FromConfiguration(config);
+        if (genres == null)
+        {
+            return BadRequest(new { Success = false, Message = "No genre setting is on, so there is nothing to apply. Save a genre setting first." });
+        }
+
+        if (_syncService.IsSyncActive)
+        {
+            return Conflict(new { Success = false, Message = "A sync is running. Try again when it has finished." });
+        }
+
+        if (!GenreRewriteLock.Wait(0, CancellationToken.None))
+        {
+            return Conflict(new { Success = false, Message = "A genre rewrite is already running." });
+        }
+
+        try
+        {
+            var paths = config.Providers.Select(p => p.LibraryPath).ToList();
+            _logger.LogInformation("Genre rewrite started: dryRun={DryRun}, limit={Limit}, scope={Scope}", dryRun, limit, scope);
+            var result = await Task.Run(
+                () => NfoGenreRewriter.Rewrite(paths, genres, scope, dryRun, limit, () => _syncService.IsSyncActive, cancellationToken),
+                cancellationToken).ConfigureAwait(false);
+            _logger.LogInformation(
+                "Genre rewrite finished: dryRun={DryRun}, scanned={Scanned}, changed={Changed}, unchanged={Unchanged}, skipped={Skipped}",
+                result.DryRun,
+                result.Scanned,
+                result.Changed,
+                result.Unchanged,
+                string.Join(", ", result.Skipped.Select(kv => kv.Key + "=" + kv.Value)));
+            return Ok(result);
+        }
+        finally
+        {
+            GenreRewriteLock.Release();
+        }
+    }
+
+    /// <summary>
     /// Gets the dashboard data including last sync, progress, history, schedule, and library stats.
     /// </summary>
     /// <returns>Dashboard data.</returns>
@@ -1017,13 +1081,13 @@ public class SyncController : ControllerBase
         {
             try
             {
-                file.Delete();
+                StrmSyncService.DeleteSidecar(file.FullName);
             }
             catch (System.IO.IOException)
             {
                 // Retry once after a brief delay (file watcher may release handle)
                 await Task.Delay(50).ConfigureAwait(false);
-                file.Delete();
+                StrmSyncService.DeleteSidecar(file.FullName);
             }
         }
 

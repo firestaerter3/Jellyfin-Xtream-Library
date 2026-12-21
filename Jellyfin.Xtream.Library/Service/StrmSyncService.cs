@@ -1480,6 +1480,7 @@ public partial class StrmSyncService
         var parallelism = Math.Max(1, provider.SyncParallelism);
         var enableMetadataLookup = globalConfig.EnableMetadataLookup;
         var enableProactiveMediaInfo = provider.EnableProactiveMediaInfo;
+        var genreNormalizer = GenreNormalizer.FromConfiguration(globalConfig);
         var enableDispatcharrMode = provider.EnableDispatcharrMode && !string.IsNullOrEmpty(provider.DispatcharrApiUser);
         if (enableDispatcharrMode)
         {
@@ -2622,7 +2623,8 @@ public partial class StrmSyncService
                                     youtubeTrailerId: vodInfo?.Info?.YoutubeTrailer,
                                     dateAdded: AddedDateParser.Parse(stream.Added),
                                     posterUrl: vodInfo?.Info?.MovieImage ?? stream.StreamIcon,
-                                    backdropUrl: vodInfo?.Info?.BackdropPaths.FirstOrDefault()).ConfigureAwait(false);
+                                    backdropUrl: vodInfo?.Info?.BackdropPaths.FirstOrDefault(),
+                                    genres: genreNormalizer).ConfigureAwait(false);
                                 }
                                 catch
                                 {
@@ -3042,6 +3044,7 @@ public partial class StrmSyncService
         var parallelism = Math.Max(1, provider.SyncParallelism);
         var enableMetadataLookup = globalConfig.EnableMetadataLookup;
         var enableProactiveMediaInfo = provider.EnableProactiveMediaInfo;
+        var genreNormalizer = GenreNormalizer.FromConfiguration(globalConfig);
         _logger.LogInformation("Processing series with parallelism={Parallelism}, smartSkip={SmartSkip}, metadataLookup={MetadataLookup}, proactiveMediaInfo={ProactiveMediaInfo}", parallelism, provider.SmartSkipExisting, enableMetadataLookup, enableProactiveMediaInfo);
 
         // Pre-scan existing series folders for fast skip-before-API-call detection
@@ -3893,7 +3896,8 @@ public partial class StrmSyncService
                                 cast: series.Cast,
                                 rating: series.Rating,
                                 posterUrl: series.Cover,
-                                backdropUrl: series.BackdropPaths.FirstOrDefault()).ConfigureAwait(false);
+                                backdropUrl: series.BackdropPaths.FirstOrDefault(),
+                                genres: genreNormalizer).ConfigureAwait(false);
                         }
                     }
 
@@ -5855,7 +5859,7 @@ public partial class StrmSyncService
         {
             try
             {
-                File.Delete(Path.Combine(directory, sidecar));
+                DeleteSidecar(Path.Combine(directory, sidecar));
             }
             catch (IOException)
             {
@@ -5865,6 +5869,22 @@ public partial class StrmSyncService
             {
                 // Same.
             }
+        }
+    }
+
+    /// <summary>
+    /// Deletes a file; an NFO under its lock, so a genre rewrite busy with it cannot put it back.
+    /// </summary>
+    /// <param name="path">The file.</param>
+    internal static void DeleteSidecar(string path)
+    {
+        if (path.EndsWith(".nfo", StringComparison.OrdinalIgnoreCase))
+        {
+            NfoFileLock.Run(path, () => File.Delete(path));
+        }
+        else
+        {
+            File.Delete(path);
         }
     }
 
@@ -5890,7 +5910,7 @@ public partial class StrmSyncService
             {
                 if (IsFolderSidecarWrittenBySync(Path.GetFileName(file), Path.GetFileName(directory)))
                 {
-                    File.Delete(file);
+                    DeleteSidecar(file);
                 }
             }
         }

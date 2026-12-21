@@ -80,6 +80,63 @@ public class SyncControllerTests
             _mockControllerLogger.Object);
     }
 
+    #region RewriteGenres Tests
+
+    [Fact]
+    public async Task RewriteGenres_CancelledWhileLookingForNfos_ReleasesTheLock()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "xtream-rewrite-" + Guid.NewGuid().ToString("N"));
+        var folder = Path.Combine(root, "Movies", "Movie A (2001)");
+        Directory.CreateDirectory(folder);
+        Directory.CreateDirectory(Path.Combine(root, "Movies", "Movie without NFO"));
+        await File.WriteAllTextAsync(Path.Combine(folder, "Movie A (2001).strm"), "http://example.invalid/a");
+        var nfo = Path.Combine(folder, "Movie A (2001).nfo");
+        await NfoWriter.WriteMovieNfoAsync(nfo, "Movie A", null, null, null, null, 2001, CancellationToken.None, genre: "Komödie");
+        try
+        {
+            var appPaths = new Mock<IServerApplicationPaths>();
+            appPaths.Setup(p => p.PluginConfigurationsPath).Returns(root);
+            appPaths.Setup(p => p.DataPath).Returns(root);
+            appPaths.Setup(p => p.ProgramDataPath).Returns(root);
+            appPaths.Setup(p => p.CachePath).Returns(root);
+            appPaths.Setup(p => p.TempDirectory).Returns(root);
+            appPaths.Setup(p => p.PluginsPath).Returns(root);
+            var plugin = new Plugin(appPaths.Object, new RealXmlSerializer());
+            plugin.Configuration.Providers = [new ProviderConfig { Name = "test", LibraryPath = root }];
+            plugin.Configuration.GenreLanguage = "en";
+
+            using var cts = new CancellationTokenSource();
+            Task<ActionResult>? run = null;
+
+            // Holding the file's lock keeps the rewrite at the only NFO, so the request is
+            // cancelled while it runs and what is left is a search that finds nothing.
+            await NfoFileLock.RunAsync(
+                nfo,
+                async () =>
+                {
+                    run = _controller.RewriteGenres(dryRun: false, cancellationToken: cts.Token);
+                    for (int i = 0; i < 6000 && !run.IsCompleted && Directory.GetFiles(folder, "*.genres.tmp").Length == 0; i++)
+                    {
+                        await Task.Delay(10);
+                    }
+
+                    run.IsCompleted.Should().BeFalse();
+                    (await _controller.RewriteGenres()).Should().BeOfType<ConflictObjectResult>("one rewrite runs at a time");
+                    await cts.CancelAsync();
+                },
+                CancellationToken.None);
+
+            await FluentActions.Awaiting(() => run!).Should().ThrowAsync<OperationCanceledException>();
+            (await _controller.RewriteGenres()).Should().BeOfType<OkObjectResult>("the lock is free again");
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    #endregion
+
     #region GetStatus Tests
 
     [Fact]

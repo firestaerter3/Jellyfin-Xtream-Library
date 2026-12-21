@@ -46,6 +46,7 @@ A Jellyfin plugin that syncs Xtream VOD, Series, and Live TV content to native J
 - **Manual ID Overrides**: Force specific TMDb/TVDb IDs for content that doesn't match
 - **Language Tag Stripping**: Removes tags like `| EN |`, `[DE]`, `(EN SPOKEN)` for better matching
 - **Folder Name Formatting**: Creates folders like `Movie Name (2023) [tmdbid-12345]` for reliable matching
+- **Genre Names**: Optionally writes provider genres under one name per genre (TMDb's names in English or Dutch), or leaves them to Jellyfin when a TMDb id is known
 
 ### Content Organization
 - **Single Folder Mode**: All movies/series sync to root Movies/Series folder
@@ -210,6 +211,46 @@ For automatic TMDb/TVDb ID lookup:
    - Movies: `The Matrix (1999)=603`
    - Series: `Breaking Bad (2008)=81189`
 
+### Genre Names (Optional)
+
+Providers often send genres in a mix of languages, so one genre appears several times in Jellyfin
+(Comedy, Komödie, Comédie). Three settings under **Metadata** deal with that. All are off by default,
+and with all three off the NFO files are written exactly as before.
+
+- **Genre names**: pick a language (English or Dutch). Every genre the built-in table knows, in any of
+  the languages it lists, is written under the name TMDb uses for it in that language. That is also
+  what Jellyfin fetches from TMDb for a library set to that language, so both sources agree. Matching
+  ignores case, accents, spaces and punctuation. Genres the table does not know are kept as sent.
+- **Custom genre mappings**: one `name=genre` per line, for typos and names the table lacks. They are
+  checked first and also work without a language. `Dramedy=Comedy, Drama` writes two genres;
+  `Unwanted=` drops the genre. A target is not mapped again, except that a genre the table knows is
+  written the way that genre is written: under the table's name for the chosen language, or under
+  that name's own mapping if it has one. To keep a name the table would replace,
+  map it to itself and nothing else (`Comedy=Comedy`); to write another name instead of the table's,
+  map the table's name (`Komedie=Comedy`). Mapping a name to another name does not keep it: with
+  Dutch, `Mockumentary=Comedy` still writes Komedie when `Comedy=Cabaret` is there too.
+- **Let Jellyfin supply genres when a TMDb id is known**: writes no genres into the NFO of a movie or
+  series that has a TMDb id. Jellyfin only fills fields the NFO leaves empty, so this is the only way
+  its metadata providers can set the genres. Items without a TMDb id keep the provider's genres, with
+  the two settings above applied.
+
+The sync writes a series NFO only when it creates the series. It writes a movie NFO when it creates
+the movie, and again when it adds a STRM file to a movie that already exists, such as a new version
+(unless the provider's details for it cannot be fetched). That write replaces the movie's NFO, so
+these settings then apply to that movie too, without a dry run. All other existing items get them
+only through **Rewrite Genres** in the same section. It applies the saved settings to the movie and
+series NFOs this plugin wrote earlier and changes only their genre lines. Files that do not look
+exactly like this plugin's own, or cannot be read, are skipped and counted, and so are folders with
+two NFOs whose names differ only in case. It cannot tell the plugin's file from a hand edit that
+kept its exact layout, so start with a dry run. Each file is replaced through a temporary file, and
+only if it still holds what was read just before, so a failure never leaves a half-written NFO. A
+file is only written when the same settings would leave the new genres as they are, so a second run
+changes nothing; mappings that would keep changing a file are reported instead. Folders that are
+missing or cannot be read are reported too, and folder links are not followed. It defaults to a dry
+run, can stop after a given number of changed files, and refuses to run during a sync. Jellyfin
+reads the new genres at its next refresh of those items; with the TMDb option on, that refresh has
+to replace all metadata for TMDb to fill them in.
+
 ### Live TV Setup
 
 1. Go to the **Live TV** tab in plugin settings
@@ -286,6 +327,7 @@ Once enabled, go to **Dashboard → Live TV** in Jellyfin — the Xtream Library
 | `/XtreamLibrary/CleanMovies` | POST | Delete all Movies library content |
 | `/XtreamLibrary/CleanSeries` | POST | Delete all Series library content |
 | `/XtreamLibrary/ClearMetadataCache` | POST | Clear metadata lookup cache |
+| `/XtreamLibrary/RewriteGenres` | POST | Apply the genre settings to existing NFOs (`?dryRun=true&limit=0&scope=All`) |
 | `/XtreamLibrary/LiveTv/RefreshCache` | POST | Refresh Live TV M3U/EPG cache |
 | `/XtreamLibrary/LiveTv.m3u` | GET | M3U playlist (no auth; only with Publish Playlists on) |
 | `/XtreamLibrary/Epg.xml` | GET | XMLTV EPG data (no auth) |
