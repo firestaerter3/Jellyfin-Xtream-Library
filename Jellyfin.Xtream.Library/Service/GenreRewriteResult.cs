@@ -43,17 +43,81 @@ public sealed class GenreRewriteResult
     /// </summary>
     public Dictionary<string, int> FolderProblems { get; } = new(StringComparer.Ordinal);
 
+    /// <summary>Gets or sets the number of movies and series in Jellyfin whose genres were set (or would be, in a dry run).</summary>
+    public int ItemsChanged { get; set; }
+
+    /// <summary>Gets or sets the number of other versions of those movies whose genres were set (or would be).</summary>
+    public int VersionsChanged { get; set; }
+
+    /// <summary>Gets or sets the number of other versions left alone: locked, with other genres, or with a newer NFO.</summary>
+    public int VersionsLeft { get; set; }
+
+    /// <summary>Gets the number of items in Jellyfin that were left alone, per reason.</summary>
+    public Dictionary<string, int> ItemsLeft { get; } = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// Gets the first NFOs whose item has other genres than the NFO's old and new ones, relative
+    /// to their library folder.
+    /// </summary>
+    public List<string> OtherGenresFiles { get; } = new();
+
+    /// <summary>Gets or sets the number of NFOs whose item could not be read or saved.</summary>
+    public int ItemFailures { get; set; }
+
+    /// <summary>Gets the first of those NFOs, relative to their library folder.</summary>
+    public List<string> FailedFiles { get; } = new();
+
     /// <summary>Gets or sets a value indicating whether the run stopped at the change limit.</summary>
     public bool StoppedAtLimit { get; set; }
 
     /// <summary>Gets or sets a value indicating whether the run stopped because a sync started.</summary>
     public bool StoppedForSync { get; set; }
 
+    /// <summary>Gets or sets a value indicating whether the run stopped because a library scan started.</summary>
+    public bool StoppedForScan { get; set; }
+
     /// <summary>Gets the first changed files, relative to their library folder, for checking a trial run.</summary>
     public List<string> ChangedFiles { get; } = new();
 
     internal void NoteFolder(string reason)
         => FolderProblems[reason] = FolderProblems.TryGetValue(reason, out int n) ? n + 1 : 1;
+
+    /// <summary>
+    /// Adds what happened to the item of one NFO.
+    /// </summary>
+    /// <param name="update">The update, after it was applied or skipped.</param>
+    /// <param name="file">The NFO, relative to its library folder.</param>
+    internal void CountItem(GenreItemUpdate update, string file)
+    {
+        ItemsChanged += update.ItemChanged ? 1 : 0;
+        VersionsChanged += update.VersionsChanged;
+        VersionsLeft += update.VersionsLeft;
+        switch (update.Outcome)
+        {
+            case null:
+            case GenreItemOutcome.Changed:
+            case GenreItemOutcome.AlreadyRight:
+                return;
+            case GenreItemOutcome.Failed:
+                ItemFailures++;
+                AddFile(FailedFiles, file);
+                return;
+            case GenreItemOutcome.OtherGenres:
+                AddFile(OtherGenresFiles, file);
+                break;
+        }
+
+        string reason = update.Outcome.Value.ToString();
+        ItemsLeft[reason] = ItemsLeft.TryGetValue(reason, out int n) ? n + 1 : 1;
+    }
+
+    internal static void AddFile(List<string> files, string file)
+    {
+        if (files.Count < NfoGenreRewriter.ChangedFilesListed)
+        {
+            files.Add(file);
+        }
+    }
 
     internal void Count(GenreRewriteOutcome outcome)
     {

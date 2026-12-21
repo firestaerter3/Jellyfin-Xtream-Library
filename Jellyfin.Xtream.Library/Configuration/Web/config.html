@@ -409,7 +409,8 @@
                             </div>
                             <div style="margin-top: 1em;">
                                 <div class="fieldDescription" style="margin-bottom: 0.5em;">
-                                    <strong>Rewrite genres in existing NFO files.</strong> Applies the saved genre settings to the movie and series NFO files this plugin wrote earlier. Only the genre lines change, and only in files from which Jellyfin would read other genres than the settings give; files that do not look like this plugin's own, or cannot be read, are skipped and counted. Running it again changes nothing. Jellyfin picks up the new genres at its next refresh of those items; with the TMDb option on, that refresh must replace all metadata for TMDb to fill them in. Start with a dry run, or a limit of 1, and check the result.
+                                    <strong>Rewrite genres of existing movies and series.</strong> Applies the saved genre settings to the NFO files this plugin wrote earlier and, in the same step, to those movies and series in Jellyfin. No metadata refresh is needed, and only the genres change. Files that do not look like this plugin's own, or cannot be read, are skipped and counted. Locked items (or a locked Genres field) and items with an image Jellyfin has not stored yet are left alone with their NFO, and so are the genres of an item that differ from its NFO, because you may have edited them; such items are listed, and you can change their genres in Jellyfin. With the TMDb option on, items with a TMDb id keep their genres until you refresh them with "Replace all metadata".
+                                    <br><br>There is no undo: back up Jellyfin's database and the library folder first, start with a dry run, then use a limit of 1 and check the result. It does not run during a sync or a library scan. On a large library it can take several minutes; if the page loses the connection, the run stops between two files, and running it again continues. Jellyfin's list of genres is updated by the next library scan.
                                 </div>
                                 <div class="checkboxContainer">
                                     <label class="emby-checkbox-label">
@@ -418,7 +419,7 @@
                                     </label>
                                 </div>
                                 <div class="inputContainer">
-                                    <label class="inputLabel inputLabelUnfocused" for="txtGenreRewriteLimit">Change at most this many files (0 = no limit)</label>
+                                    <label class="inputLabel inputLabelUnfocused" for="txtGenreRewriteLimit">Change at most this many movies and series (0 = no limit)</label>
                                     <input is="emby-input" type="number" id="txtGenreRewriteLimit" min="0" step="1" value="0" />
                                 </div>
                                 <div class="inputContainer">

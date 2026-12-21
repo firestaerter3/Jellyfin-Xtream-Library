@@ -77,6 +77,7 @@ public class SyncControllerTests
             _mockMetadataLookup.Object,
             snapshotService,
             appPathsMock.Object,
+            _mockLibraryManager.Object,
             _mockControllerLogger.Object);
     }
 
@@ -128,6 +129,36 @@ public class SyncControllerTests
 
             await FluentActions.Awaiting(() => run!).Should().ThrowAsync<OperationCanceledException>();
             (await _controller.RewriteGenres()).Should().BeOfType<OkObjectResult>("the lock is free again");
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task RewriteGenres_WhileALibraryScanRuns_IsRefused()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "xtream-rewrite-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var appPaths = new Mock<IServerApplicationPaths> { DefaultValue = DefaultValue.Mock };
+            appPaths.Setup(p => p.PluginConfigurationsPath).Returns(root);
+            appPaths.Setup(p => p.DataPath).Returns(root);
+            appPaths.Setup(p => p.ProgramDataPath).Returns(root);
+            appPaths.Setup(p => p.CachePath).Returns(root);
+            appPaths.Setup(p => p.TempDirectory).Returns(root);
+            appPaths.Setup(p => p.PluginsPath).Returns(root);
+            var plugin = new Plugin(appPaths.Object, new RealXmlSerializer());
+            plugin.Configuration.Providers = [new ProviderConfig { Name = "test", LibraryPath = root }];
+            plugin.Configuration.GenreLanguage = "en";
+            _mockLibraryManager.Setup(m => m.IsScanRunning).Returns(true);
+
+            (await _controller.RewriteGenres()).Should().BeOfType<ConflictObjectResult>();
+
+            _mockLibraryManager.Setup(m => m.IsScanRunning).Returns(false);
+            (await _controller.RewriteGenres()).Should().BeOfType<OkObjectResult>();
         }
         finally
         {
@@ -333,6 +364,7 @@ public class SyncControllerTests
                 _mockMetadataLookup.Object,
                 snapshotService,
                     appPathsMock.Object,
+                _mockLibraryManager.Object,
                 _mockControllerLogger.Object);
 
             // Act

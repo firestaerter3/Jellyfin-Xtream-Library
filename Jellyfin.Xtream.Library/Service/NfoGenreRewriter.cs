@@ -21,6 +21,8 @@ using System.Text.RegularExpressions;
 using System.Threading;
 using System.Xml;
 using System.Xml.Linq;
+using MediaBrowser.Controller.Library;
+using Microsoft.Extensions.Logging;
 
 namespace Jellyfin.Xtream.Library.Service;
 
@@ -29,6 +31,13 @@ namespace Jellyfin.Xtream.Library.Service;
 /// current genre settings. The sync writes a series NFO only when it creates the series, and a
 /// movie NFO only when it adds a STRM file to the movie, so without this the genre settings would
 /// not reach items the sync has nothing to add to.
+/// <para>
+/// The item in Jellyfin gets the same genres in the same step (<see cref="GenreItemUpdate"/>), and
+/// the file keeps its date, so no scan reads it again. The item is saved first, with the new file
+/// ready next to the old one. When the run ends between the two, the item is right and the file
+/// still has its old genres, so the next run finds the item right and finishes the file. The other
+/// way around, the next run could not tell an item it missed from one edited by hand.
+/// </para>
 /// <para>
 /// Only the <c>&lt;genre&gt;</c> lines change; every other byte of the file stays as it was. A
 /// file is only touched when it is shaped exactly the way this plugin writes it: its own XML
@@ -41,12 +50,12 @@ namespace Jellyfin.Xtream.Library.Service;
 /// A file is only written when the new genres map to themselves under the same settings, so a
 /// second run with the same settings changes nothing. A file from which Jellyfin already reads
 /// the wanted genres is left alone, also when several of them share one element
-/// (<c>Comedy / Drama</c>): rewriting it would only make Jellyfin read the item again.
+/// (<c>Comedy / Drama</c>).
 /// </para>
 /// </summary>
 public static class NfoGenreRewriter
 {
-    /// <summary>How many changed files the result lists by name.</summary>
+    /// <summary>How many files each list in the result names.</summary>
     internal const int ChangedFilesListed = 20;
 
     private const string XmlDeclaration = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>";
@@ -96,14 +105,16 @@ public static class NfoGenreRewriter
     private static readonly (string Name, string Value)[][] NoAttributes = { Array.Empty<(string Name, string Value)>() };
 
     /// <summary>
-    /// Rewrites the NFOs under the given library paths.
+    /// Rewrites the NFOs under the given library paths and updates their items in Jellyfin.
     /// </summary>
     /// <param name="libraryPaths">Provider library paths; each holds <c>Movies</c> and <c>Series</c> folders.</param>
     /// <param name="genres">The genre settings to apply.</param>
     /// <param name="scope">Which folders to cover.</param>
     /// <param name="dryRun">When true, count what would change but write nothing.</param>
-    /// <param name="limit">Stop after this many changed files; 0 or less means no limit.</param>
+    /// <param name="limit">Stop after this many files of which the NFO or an item changed; 0 or less means no limit.</param>
     /// <param name="syncStarted">Checked before each file; when it returns true the run stops.</param>
+    /// <param name="libraryManager">Jellyfin's library manager. The run also stops when it starts a library scan.</param>
+    /// <param name="logger">Logger for items that fail.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>The counts.</returns>
     public static GenreRewriteResult Rewrite(
@@ -113,13 +124,17 @@ public static class NfoGenreRewriter
         bool dryRun,
         int limit,
         Func<bool> syncStarted,
+        ILibraryManager libraryManager,
+        ILogger logger,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(libraryPaths);
         ArgumentNullException.ThrowIfNull(genres);
         ArgumentNullException.ThrowIfNull(syncStarted);
+        ArgumentNullException.ThrowIfNull(libraryManager);
 
         var result = new GenreRewriteResult { DryRun = dryRun };
+        int changed = 0;
         var roots = libraryPaths
             .Where(p => !string.IsNullOrWhiteSpace(p))
             .Select(p => Path.TrimEndingDirectorySeparator(Path.GetFullPath(p)))
@@ -148,18 +163,34 @@ public static class NfoGenreRewriter
                     return result;
                 }
 
-                if (limit > 0 && result.Changed >= limit)
+                if (libraryManager.IsScanRunning)
+                {
+                    result.StoppedForScan = true;
+                    return result;
+                }
+
+                if (limit > 0 && changed >= limit)
                 {
                     result.StoppedAtLimit = true;
                     return result;
                 }
 
                 result.Scanned++;
-                var outcome = ambiguous ? GenreRewriteOutcome.SkippedAmbiguousName : RewriteFile(path, element, genres, dryRun, cancellationToken);
+                string file = Path.GetRelativePath(root, path);
+                var item = new GenreItemUpdate(libraryManager, logger, path, element, dryRun);
+                var outcome = ambiguous ? GenreRewriteOutcome.SkippedAmbiguousName : RewriteFile(path, element, genres, dryRun, item, cancellationToken);
                 result.Count(outcome);
-                if (outcome == GenreRewriteOutcome.Changed && result.ChangedFiles.Count < ChangedFilesListed)
+                result.CountItem(item, file);
+                if (outcome == GenreRewriteOutcome.Changed)
                 {
-                    result.ChangedFiles.Add(Path.GetRelativePath(root, path));
+                    GenreRewriteResult.AddFile(result.ChangedFiles, file);
+                }
+
+                // A saved item counts also when its file could not be replaced after it, so a
+                // trial with a limit never saves more items than that.
+                if (outcome == GenreRewriteOutcome.Changed || item.ItemChanged || item.VersionsChanged > 0)
+                {
+                    changed++;
                 }
             }
         }
@@ -174,9 +205,10 @@ public static class NfoGenreRewriter
     /// <param name="rootElement">The root element this plugin writes for it: <c>movie</c> or <c>tvshow</c>.</param>
     /// <param name="genres">The genre settings to apply.</param>
     /// <param name="dryRun">When true, decide but write nothing.</param>
+    /// <param name="item">Updates the item in Jellyfin; null leaves items alone.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>What happened to the file.</returns>
-    internal static GenreRewriteOutcome RewriteFile(string path, string rootElement, GenreNormalizer genres, bool dryRun, CancellationToken cancellationToken = default)
+    internal static GenreRewriteOutcome RewriteFile(string path, string rootElement, GenreNormalizer genres, bool dryRun, GenreItemUpdate? item = null, CancellationToken cancellationToken = default)
     {
         byte[] bytes;
         try
@@ -236,8 +268,16 @@ public static class NfoGenreRewriter
 
         int? tmdbId = ReadTmdbId(doc);
         var newGenres = genres.GenresFor(string.Join(",", oldGenres), tmdbId);
-        if (AsJellyfinReads(newGenres).SequenceEqual(AsJellyfinReads(oldGenres), StringComparer.Ordinal))
+        var oldRead = AsJellyfinReads(oldGenres).ToList();
+        var newRead = AsJellyfinReads(newGenres).ToList();
+        if (newRead.SequenceEqual(oldRead, StringComparer.Ordinal))
         {
+            // Nothing to save, but report an item that has other genres.
+            if (oldRead.Count > 0)
+            {
+                item?.Compare(oldRead);
+            }
+
             return GenreRewriteOutcome.Unchanged;
         }
 
@@ -248,9 +288,11 @@ public static class NfoGenreRewriter
             return GenreRewriteOutcome.SkippedUnstableRules;
         }
 
+        bool leftToProviders = newRead.Count == 0 && genres.OmitWhenTmdbIdKnown && tmdbId.HasValue && StrmSyncService.IsUsableMetadataId(tmdbId.Value);
+        Func<GenreItemOutcome>? updateItem = item is null ? null : () => item.Apply(oldRead, newRead, leftToProviders);
         if (dryRun)
         {
-            return GenreRewriteOutcome.Changed;
+            return FileOutcome(updateItem?.Invoke()) ?? GenreRewriteOutcome.Changed;
         }
 
         string lineEnd = LineEnd(lines[genreLineIndexes[0]]);
@@ -271,21 +313,24 @@ public static class NfoGenreRewriter
             }
         }
 
-        return Replace(path, bytes, hasBom, StrictUtf8.GetBytes(sb.ToString()), cancellationToken: cancellationToken);
+        return Replace(path, bytes, hasBom, StrictUtf8.GetBytes(sb.ToString()), updateItem, cancellationToken: cancellationToken);
     }
 
     /// <summary>
     /// Writes the new content to a new temporary file next to the original and moves it over the
-    /// original, but only when the original still holds what was read.
+    /// original, but only when the original still holds what was read. The new file gets the date
+    /// of the original before the move, so no scan ever sees a new date. The item in Jellyfin is
+    /// updated just before the move.
     /// </summary>
     /// <param name="path">The NFO file.</param>
     /// <param name="original">The bytes read from it earlier.</param>
     /// <param name="hasBom">Whether to start the new file with a UTF-8 byte order mark.</param>
     /// <param name="body">The new content, without byte order mark.</param>
-    /// <param name="beforeMove">For tests: called between the comparison and the move.</param>
+    /// <param name="updateItem">Updates the item in Jellyfin; null when there is none to update.</param>
+    /// <param name="beforeMove">For tests: called between the comparison and the item update.</param>
     /// <param name="cancellationToken">Cancels the wait for the file's lock, and the move until it is made.</param>
     /// <returns>Changed, or why the file was left alone.</returns>
-    internal static GenreRewriteOutcome Replace(string path, byte[] original, bool hasBom, byte[] body, Action? beforeMove = null, CancellationToken cancellationToken = default)
+    internal static GenreRewriteOutcome Replace(string path, byte[] original, bool hasBom, byte[] body, Func<GenreItemOutcome>? updateItem = null, Action? beforeMove = null, CancellationToken cancellationToken = default)
     {
         // A fresh random name of fixed length (a long NFO name plus a suffix could pass the file
         // system's name limit), created with CreateNew: it never opens an existing file or a link
@@ -311,30 +356,49 @@ public static class NfoGenreRewriter
             // lost. Writers outside the plugin (Jellyfin's own NFO saver, another program, a
             // person) do not take it: a change they make between the comparison and the move is
             // still overwritten, because .NET has no rename that only replaces a file holding
-            // given bytes.
-            bool moved = false;
+            // given bytes. Comparing again after the item is saved keeps that gap as short as it
+            // was without items.
+            var outcome = GenreRewriteOutcome.SkippedChangedMeanwhile;
             NfoFileLock.Run(
                 path,
                 () =>
                 {
-                    if (File.ReadAllBytes(path).AsSpan().SequenceEqual(original))
+                    if (!HoldsStill(path, original))
                     {
-                        CopyUnixFileMode(path, tempPath);
-                        beforeMove?.Invoke();
-                        cancellationToken.ThrowIfCancellationRequested();
-                        File.Move(tempPath, path, overwrite: true);
-                        moved = true;
+                        return;
                     }
+
+                    CopyDateAndMode(path, tempPath);
+                    beforeMove?.Invoke();
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (updateItem is not null)
+                    {
+                        if (FileOutcome(updateItem()) is { } leaveFile)
+                        {
+                            outcome = leaveFile;
+                            return;
+                        }
+
+                        if (!HoldsStill(path, original))
+                        {
+                            return;
+                        }
+
+                        // Again, because they can have changed during the save.
+                        CopyDateAndMode(path, tempPath);
+                    }
+
+                    File.Move(tempPath, path, overwrite: true);
+                    outcome = GenreRewriteOutcome.Changed;
                 },
                 cancellationToken);
 
-            if (!moved)
+            if (outcome != GenreRewriteOutcome.Changed)
             {
                 TryDelete(tempPath);
-                return GenreRewriteOutcome.SkippedChangedMeanwhile;
             }
 
-            return GenreRewriteOutcome.Changed;
+            return outcome;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -347,6 +411,26 @@ public static class NfoGenreRewriter
             throw;
         }
     }
+
+    private static void CopyDateAndMode(string from, string to)
+    {
+        File.SetLastWriteTimeUtc(to, File.GetLastWriteTimeUtc(from));
+        CopyUnixFileMode(from, to);
+    }
+
+    private static bool HoldsStill(string path, byte[] original)
+        => File.ReadAllBytes(path).AsSpan().SequenceEqual(original);
+
+    /// <summary>
+    /// Why the file is left alone because of its item, or null when it is rewritten.
+    /// </summary>
+    private static GenreRewriteOutcome? FileOutcome(GenreItemOutcome? item) => item switch
+    {
+        GenreItemOutcome.Locked => GenreRewriteOutcome.SkippedLockedItem,
+        GenreItemOutcome.WebImage => GenreRewriteOutcome.SkippedWebImage,
+        GenreItemOutcome.Failed => GenreRewriteOutcome.SkippedItemFailed,
+        _ => null,
+    };
 
     /// <summary>
     /// Gives the new file the permissions of the one it replaces: the move puts the new file in

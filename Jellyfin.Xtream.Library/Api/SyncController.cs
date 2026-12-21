@@ -55,6 +55,7 @@ public class SyncController : ControllerBase
     private readonly IMetadataLookupService _metadataLookup;
     private readonly SnapshotService _snapshotService;
     private readonly IServerApplicationPaths _appPaths;
+    private readonly ILibraryManager _libraryManager;
     private readonly ILogger<SyncController> _logger;
 
     /// <summary>
@@ -66,6 +67,7 @@ public class SyncController : ControllerBase
     /// <param name="metadataLookup">The metadata lookup service.</param>
     /// <param name="snapshotService">The snapshot service.</param>
     /// <param name="appPaths">The server application paths.</param>
+    /// <param name="libraryManager">Jellyfin's library manager.</param>
     /// <param name="logger">The logger instance.</param>
     public SyncController(
         StrmSyncService syncService,
@@ -74,6 +76,7 @@ public class SyncController : ControllerBase
         IMetadataLookupService metadataLookup,
         SnapshotService snapshotService,
         IServerApplicationPaths appPaths,
+        ILibraryManager libraryManager,
         ILogger<SyncController> logger)
     {
         _syncService = syncService;
@@ -82,6 +85,7 @@ public class SyncController : ControllerBase
         _metadataLookup = metadataLookup;
         _snapshotService = snapshotService;
         _appPaths = appPaths;
+        _libraryManager = libraryManager;
         _logger = logger;
     }
 
@@ -629,13 +633,14 @@ public class SyncController : ControllerBase
 
     /// <summary>
     /// Rewrites the genre lines of movie and series NFOs the sync wrote earlier, using the current
-    /// genre settings. Runs only when asked, never on its own. Defaults to a dry run.
+    /// genre settings, and gives their items in Jellyfin the same genres. Runs only when asked,
+    /// never on its own. Defaults to a dry run.
     /// </summary>
     /// <param name="dryRun">When true (the default), report what would change and write nothing.</param>
-    /// <param name="limit">Stop after this many changed files; 0 (the default) means no limit.</param>
+    /// <param name="limit">Stop after this many files of which the NFO or an item changed; 0 (the default) means no limit.</param>
     /// <param name="scope">All, Movies or Series.</param>
     /// <param name="cancellationToken">Request cancellation.</param>
-    /// <returns>Counts of scanned, changed, unchanged and skipped files.</returns>
+    /// <returns>Counts of scanned, changed, unchanged and skipped files, and of changed, left and failed items.</returns>
     [HttpPost("RewriteGenres")]
     [ProducesResponseType(StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
@@ -663,6 +668,11 @@ public class SyncController : ControllerBase
             return Conflict(new { Success = false, Message = "A sync is running. Try again when it has finished." });
         }
 
+        if (_libraryManager.IsScanRunning)
+        {
+            return Conflict(new { Success = false, Message = "A library scan is running. Try again when it has finished." });
+        }
+
         if (!GenreRewriteLock.Wait(0, CancellationToken.None))
         {
             return Conflict(new { Success = false, Message = "A genre rewrite is already running." });
@@ -673,15 +683,19 @@ public class SyncController : ControllerBase
             var paths = config.Providers.Select(p => p.LibraryPath).ToList();
             _logger.LogInformation("Genre rewrite started: dryRun={DryRun}, limit={Limit}, scope={Scope}", dryRun, limit, scope);
             var result = await Task.Run(
-                () => NfoGenreRewriter.Rewrite(paths, genres, scope, dryRun, limit, () => _syncService.IsSyncActive, cancellationToken),
+                () => NfoGenreRewriter.Rewrite(paths, genres, scope, dryRun, limit, () => _syncService.IsSyncActive, _libraryManager, _logger, cancellationToken),
                 cancellationToken).ConfigureAwait(false);
             _logger.LogInformation(
-                "Genre rewrite finished: dryRun={DryRun}, scanned={Scanned}, changed={Changed}, unchanged={Unchanged}, skipped={Skipped}",
+                "Genre rewrite finished: dryRun={DryRun}, scanned={Scanned}, changed={Changed}, unchanged={Unchanged}, skipped={Skipped}, items changed={ItemsChanged}, versions changed={VersionsChanged}, items left={ItemsLeft}, items failed={ItemFailures}",
                 result.DryRun,
                 result.Scanned,
                 result.Changed,
                 result.Unchanged,
-                string.Join(", ", result.Skipped.Select(kv => kv.Key + "=" + kv.Value)));
+                string.Join(", ", result.Skipped.Select(kv => kv.Key + "=" + kv.Value)),
+                result.ItemsChanged,
+                result.VersionsChanged,
+                string.Join(", ", result.ItemsLeft.Select(kv => kv.Key + "=" + kv.Value)),
+                result.ItemFailures);
             return Ok(result);
         }
         finally

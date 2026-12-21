@@ -20,6 +20,9 @@ using System.Xml.Linq;
 using FluentAssertions;
 using Jellyfin.Xtream.Library.Client.Models;
 using Jellyfin.Xtream.Library.Service;
+using MediaBrowser.Controller.Library;
+using Microsoft.Extensions.Logging.Abstractions;
+using Moq;
 using Xunit;
 
 namespace Jellyfin.Xtream.Library.Tests.Service;
@@ -555,7 +558,7 @@ public class NfoGenreRewriterTests : IDisposable
             path,
             async () =>
             {
-                var rewrite = Task.Run(() => NfoGenreRewriter.RewriteFile(path, "movie", English(), dryRun: false, cts.Token));
+                var rewrite = Task.Run(() => NfoGenreRewriter.RewriteFile(path, "movie", English(), dryRun: false, cancellationToken: cts.Token));
                 await WaitUntilAsync(() => rewrite.IsCompleted || Directory.GetFiles(folder, "*.genres.tmp").Length > 0);
                 await cts.CancelAsync();
 
@@ -683,6 +686,8 @@ public class NfoGenreRewriterTests : IDisposable
                 cts.Cancel();
                 return false;
             },
+            Mock.Of<ILibraryManager>(),
+            NullLogger.Instance,
             cts.Token);
 
         run.Should().Throw<OperationCanceledException>();
@@ -899,7 +904,7 @@ public class NfoGenreRewriterTests : IDisposable
         var a = await WriteMovieAsync("Movie A (2001)", genre: "Komödie", tmdbId: null);
         var before = await File.ReadAllBytesAsync(a);
 
-        var result = NfoGenreRewriter.Rewrite(new[] { _root }, English(), GenreRewriteScope.All, false, 0, () => true, CancellationToken.None);
+        var result = NfoGenreRewriter.Rewrite(new[] { _root }, English(), GenreRewriteScope.All, false, 0, () => true, Mock.Of<ILibraryManager>(), NullLogger.Instance, CancellationToken.None);
 
         result.StoppedForSync.Should().BeTrue();
         result.Scanned.Should().Be(0);
@@ -911,7 +916,7 @@ public class NfoGenreRewriterTests : IDisposable
     {
         await WriteMovieAsync("Movie A (2001)", genre: "Komödie", tmdbId: null);
 
-        var result = NfoGenreRewriter.Rewrite(new[] { _root, _root + Path.DirectorySeparatorChar }, English(), GenreRewriteScope.All, true, 0, () => false, CancellationToken.None);
+        var result = NfoGenreRewriter.Rewrite(new[] { _root, _root + Path.DirectorySeparatorChar }, English(), GenreRewriteScope.All, true, 0, () => false, Mock.Of<ILibraryManager>(), NullLogger.Instance, CancellationToken.None);
 
         result.Scanned.Should().Be(1);
     }
@@ -932,7 +937,7 @@ public class NfoGenreRewriterTests : IDisposable
     private static GenreNormalizer English() => GenreNormalizer.Create("en", null, false)!;
 
     private GenreRewriteResult Run(GenreRewriteScope scope, bool dryRun, int limit)
-        => NfoGenreRewriter.Rewrite(new[] { _root }, English(), scope, dryRun, limit, () => false, CancellationToken.None);
+        => NfoGenreRewriter.Rewrite(new[] { _root }, English(), scope, dryRun, limit, () => false, Mock.Of<ILibraryManager>(), NullLogger.Instance, CancellationToken.None);
 
     private async Task<string> WriteMovieAsync(string folder, string genre, int? tmdbId, string? plot = null, bool withStrm = true)
     {
