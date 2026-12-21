@@ -234,19 +234,22 @@ and with all three off the NFO files are written exactly as before.
   its metadata providers can set the genres. Items without a TMDb id keep the provider's genres, with
   the two settings above applied.
 
-The sync writes an NFO only when it creates a movie or series, so these settings reach existing
-items only through **Rewrite Genres** in the same section. It applies the saved settings to the
-movie and series NFOs this plugin wrote earlier and changes only their genre lines. Files that do
-not look exactly like this plugin's own, or cannot be read, are skipped and counted, and so are
-folders with two NFOs whose names differ only in case. It cannot tell
-the plugin's file from a hand edit that kept its exact layout, so start with a dry run. Each file is
-replaced through a temporary file, and only if it still holds what was read just before, so a
-failure never leaves a half-written NFO. A file is only written when the same settings would leave the new genres
-as they are, so a second run changes nothing; mappings that would keep changing a file are reported
-instead. Folders that are missing or cannot be read are reported too, and folder links are not
-followed. It defaults to a dry run, can stop after a given number of changed files, and
-refuses to run during a sync. Jellyfin reads the new genres at its next refresh of those items;
-with the TMDb option on, that refresh has to replace all metadata for TMDb to fill them in.
+The sync writes a series NFO only when it creates the series. It writes a movie NFO when it creates
+the movie, and again when it adds a STRM file to a movie that already exists, such as a new version
+(unless the provider's details for it cannot be fetched). That write replaces the movie's NFO, so
+these settings then apply to that movie too, without a dry run. All other existing items get them
+only through **Rewrite Genres** in the same section. It applies the saved settings to the movie and
+series NFOs this plugin wrote earlier and changes only their genre lines. Files that do not look
+exactly like this plugin's own, or cannot be read, are skipped and counted, and so are folders with
+two NFOs whose names differ only in case. It cannot tell the plugin's file from a hand edit that
+kept its exact layout, so start with a dry run. Each file is replaced through a temporary file, and
+only if it still holds what was read just before, so a failure never leaves a half-written NFO. A
+file is only written when the same settings would leave the new genres as they are, so a second run
+changes nothing; mappings that would keep changing a file are reported instead. Folders that are
+missing or cannot be read are reported too, and folder links are not followed. It defaults to a dry
+run, can stop after a given number of changed files, and refuses to run during a sync. Jellyfin
+reads the new genres at its next refresh of those items; with the TMDb option on, that refresh has
+to replace all metadata for TMDb to fill them in.
 
 ### Live TV Setup
 

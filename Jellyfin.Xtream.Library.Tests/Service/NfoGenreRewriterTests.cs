@@ -411,9 +411,146 @@ public class NfoGenreRewriterTests : IDisposable
         Directory.GetFiles(_root).Select(Path.GetFileName).Should().BeEquivalentTo(new[] { "changed.nfo" });
     }
 
+    [Fact]
+    public async Task Replace_SyncWriteBetweenTheComparisonAndTheMove_IsNotLost()
+    {
+        var path = await WriteMovieAsync("Movie A (2001)", genre: "Komödie", tmdbId: null, plot: "Old plot");
+        var original = await File.ReadAllBytesAsync(path);
+        Task? syncWrite = null;
+
+        NfoGenreRewriter.Replace(path, original, false, Encoding.UTF8.GetBytes("rewritten"), beforeMove: () =>
+        {
+            syncWrite = NfoWriter.WriteMovieNfoAsync(path, "Movie A", null, null, null, 603, 2001, CancellationToken.None, plot: "New plot");
+            syncWrite.Wait(TimeSpan.FromMilliseconds(300)).Should().BeFalse("the sync waits until the move is done");
+        });
+        await syncWrite!;
+
+        XDocument.Parse(Text(await File.ReadAllBytesAsync(path))).Root!.Element("plot")!.Value.Should().Be("New plot");
+    }
+
+    [Fact]
+    public async Task RewriteFile_WhileTheSyncWritesTheFile_WaitsAndKeepsTheSyncsVersion()
+    {
+        var path = await WriteMovieAsync("Movie A (2001)", genre: "Komödie", tmdbId: null);
+        var folder = Path.GetDirectoryName(path)!;
+        Task<GenreRewriteOutcome>? rewrite = null;
+
+        // The lock is held the way NfoWriter holds it. The temporary file shows the rewrite has
+        // read the old content and is about to compare.
+        await NfoFileLock.RunAsync(
+            path,
+            async () =>
+            {
+                rewrite = Task.Run(() => NfoGenreRewriter.RewriteFile(path, "movie", English(), dryRun: false));
+                await WaitUntilAsync(() => rewrite.IsCompleted || Directory.GetFiles(folder, "*.genres.tmp").Length > 0);
+                (await Task.WhenAny(rewrite, Task.Delay(300))).Should().NotBeSameAs(rewrite, "the rewrite waits for the sync's write");
+                await File.WriteAllTextAsync(path, "the sync's version");
+            },
+            CancellationToken.None);
+
+        (await rewrite!).Should().Be(GenreRewriteOutcome.SkippedChangedMeanwhile);
+        (await File.ReadAllTextAsync(path)).Should().Be("the sync's version");
+        Directory.GetFiles(folder, "*.genres.tmp").Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData("movie")]
+    [InlineData("show")]
+    [InlineData("episode")]
+    [InlineData("delete")]
+    public async Task EveryNfoChangeOfTheSync_WaitsForTheFilesLock(string change)
+    {
+        var folder = Path.Combine(_root, "Folder A");
+        Directory.CreateDirectory(folder);
+        var path = Path.Combine(folder, "Folder A.nfo");
+        await File.WriteAllTextAsync(path, "before");
+        Task? write = null;
+
+        await NfoFileLock.RunAsync(
+            path,
+            async () =>
+            {
+                write = change switch
+                {
+                    "movie" => NfoWriter.WriteMovieNfoAsync(path, "A", null, null, null, 1, 2001, CancellationToken.None),
+                    "show" => NfoWriter.WriteShowNfoAsync(path, "A", 1, null, CancellationToken.None),
+                    "episode" => NfoWriter.WriteEpisodeNfoAsync(path, null, null, null, CancellationToken.None, plot: "P"),
+                    _ => Task.Run(() => StrmSyncService.DeleteLeftoverSidecars(folder)),
+                };
+                (await Task.WhenAny(write, Task.Delay(300))).Should().NotBeSameAs(write);
+                (await File.ReadAllTextAsync(path)).Should().Be("before");
+            },
+            CancellationToken.None);
+        await write!;
+
+        (File.Exists(path) ? await File.ReadAllTextAsync(path) : "gone").Should().NotBe("before");
+    }
+
+    [Fact]
+    public async Task NfoWrite_CancelledWhileWaiting_StopsAndLeavesTheLockUsable()
+    {
+        var path = Path.Combine(_root, "waiting.nfo");
+        using var cts = new CancellationTokenSource();
+
+        await NfoFileLock.RunAsync(
+            path,
+            async () =>
+            {
+                var write = NfoWriter.WriteShowNfoAsync(path, "A", 1, null, cts.Token);
+                await cts.CancelAsync();
+                await FluentActions.Awaiting(() => write).Should().ThrowAsync<OperationCanceledException>();
+            },
+            CancellationToken.None);
+
+        File.Exists(path).Should().BeFalse();
+        (await NfoWriter.WriteShowNfoAsync(path, "A", 1, null, CancellationToken.None)).Should().BeTrue();
+    }
+
     #endregion
 
     #region Library walk
+
+    [Fact]
+    public async Task Rewrite_CancelledWhileLookingForNfos_Stops()
+    {
+        await WriteMovieAsync("Movie A (2001)", genre: "Komödie", tmdbId: null);
+        for (int i = 0; i < 5; i++)
+        {
+            Directory.CreateDirectory(Path.Combine(_root, "Movies", $"Movie without NFO {i}"));
+        }
+
+        // Cancelled at the only file; after it there is no other file, so only the search itself
+        // can notice.
+        using var cts = new CancellationTokenSource();
+        var run = () => NfoGenreRewriter.Rewrite(
+            new[] { _root },
+            English(),
+            GenreRewriteScope.All,
+            true,
+            0,
+            () =>
+            {
+                cts.Cancel();
+                return false;
+            },
+            cts.Token);
+
+        run.Should().Throw<OperationCanceledException>();
+    }
+
+    [Fact]
+    public void HasStrmBelow_CancelledInASeriesWithoutStrm_Stops()
+    {
+        var season = Path.Combine(_root, "Series", "Show A", "Season 1");
+        Directory.CreateDirectory(season);
+        File.WriteAllText(Path.Combine(season, "notes.txt"), "x");
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+
+        var search = () => NfoGenreRewriter.HasStrmBelow(Path.Combine(_root, "Series", "Show A"), new GenreRewriteResult(), cts.Token);
+
+        search.Should().Throw<OperationCanceledException>();
+    }
 
     [Fact]
     public async Task Rewrite_SeriesFolderWithoutStrm_IsNotTouched()
@@ -630,6 +767,17 @@ public class NfoGenreRewriterTests : IDisposable
     }
 
     #endregion
+
+    private static async Task WaitUntilAsync(Func<bool> condition)
+    {
+        // The limit only ends a hang; a slow machine gets all the time it needs.
+        for (int i = 0; i < 6000 && !condition(); i++)
+        {
+            await Task.Delay(10);
+        }
+
+        condition().Should().BeTrue();
+    }
 
     private static GenreNormalizer English() => GenreNormalizer.Create("en", null, false)!;
 

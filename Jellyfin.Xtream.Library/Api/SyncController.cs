@@ -1081,13 +1081,13 @@ public class SyncController : ControllerBase
         {
             try
             {
-                file.Delete();
+                StrmSyncService.DeleteSidecar(file.FullName);
             }
             catch (System.IO.IOException)
             {
                 // Retry once after a brief delay (file watcher may release handle)
                 await Task.Delay(50).ConfigureAwait(false);
-                file.Delete();
+                StrmSyncService.DeleteSidecar(file.FullName);
             }
         }
 

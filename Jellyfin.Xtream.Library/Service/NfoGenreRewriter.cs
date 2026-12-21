@@ -26,8 +26,9 @@ namespace Jellyfin.Xtream.Library.Service;
 
 /// <summary>
 /// Rewrites the genre lines of movie and series NFO files the sync wrote earlier, using the
-/// current genre settings. The sync writes an NFO only when it creates a movie or series, so
-/// without this the genre settings would only reach new items.
+/// current genre settings. The sync writes a series NFO only when it creates the series, and a
+/// movie NFO only when it adds a STRM file to the movie, so without this the genre settings would
+/// not reach items the sync has nothing to add to.
 /// <para>
 /// Only the <c>&lt;genre&gt;</c> lines change; every other byte of the file stays as it was. A
 /// file is only touched when it is shaped exactly the way this plugin writes it: its own XML
@@ -128,12 +129,12 @@ public static class NfoGenreRewriter
             var candidates = Enumerable.Empty<(string Path, string Element, bool Ambiguous)>();
             if (scope != GenreRewriteScope.Series)
             {
-                candidates = candidates.Concat(MovieNfos(Path.Combine(root, "Movies"), result).Select(c => (c.Path, "movie", c.Ambiguous)));
+                candidates = candidates.Concat(MovieNfos(Path.Combine(root, "Movies"), result, cancellationToken).Select(c => (c.Path, "movie", c.Ambiguous)));
             }
 
             if (scope != GenreRewriteScope.Movies)
             {
-                candidates = candidates.Concat(ShowNfos(Path.Combine(root, "Series"), result).Select(c => (c.Path, "tvshow", c.Ambiguous)));
+                candidates = candidates.Concat(ShowNfos(Path.Combine(root, "Series"), result, cancellationToken).Select(c => (c.Path, "tvshow", c.Ambiguous)));
             }
 
             foreach (var (path, element, ambiguous) in candidates)
@@ -278,8 +279,9 @@ public static class NfoGenreRewriter
     /// <param name="original">The bytes read from it earlier.</param>
     /// <param name="hasBom">Whether to start the new file with a UTF-8 byte order mark.</param>
     /// <param name="body">The new content, without byte order mark.</param>
+    /// <param name="beforeMove">For tests: called between the comparison and the move.</param>
     /// <returns>Changed, or why the file was left alone.</returns>
-    internal static GenreRewriteOutcome Replace(string path, byte[] original, bool hasBom, byte[] body)
+    internal static GenreRewriteOutcome Replace(string path, byte[] original, bool hasBom, byte[] body, Action? beforeMove = null)
     {
         // A fresh random name of fixed length (a long NFO name plus a suffix could pass the file
         // system's name limit), created with CreateNew: it never opens an existing file or a link
@@ -300,17 +302,29 @@ public static class NfoGenreRewriter
                 stream.Flush(flushToDisk: true);
             }
 
-            if (!File.ReadAllBytes(path).AsSpan().SequenceEqual(original))
+            // The lock is the one the plugin's own writes and deletes of this file take, so the
+            // sync's version is either seen by the comparison or written after the move, never
+            // lost. Writers outside the plugin (Jellyfin's own NFO saver, another program, a
+            // person) do not take it: a change they make between the comparison and the move is
+            // still overwritten, because .NET has no rename that only replaces a file holding
+            // given bytes.
+            bool moved = false;
+            NfoFileLock.Run(path, () =>
+            {
+                if (File.ReadAllBytes(path).AsSpan().SequenceEqual(original))
+                {
+                    beforeMove?.Invoke();
+                    File.Move(tempPath, path, overwrite: true);
+                    moved = true;
+                }
+            });
+
+            if (!moved)
             {
                 TryDelete(tempPath);
                 return GenreRewriteOutcome.SkippedChangedMeanwhile;
             }
 
-            // A write between the compare above and this move is still lost: .NET has no rename
-            // that only replaces a file holding given bytes. The compare runs right before the
-            // move to keep that window short, and the only other writer of these files is the
-            // sync, which the rewrite refuses to run beside.
-            File.Move(tempPath, path, overwrite: true);
             return GenreRewriteOutcome.Changed;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -323,11 +337,11 @@ public static class NfoGenreRewriter
     /// <summary>
     /// Movie NFOs the sync writes: <c>&lt;folder name&gt;.nfo</c> in a folder that holds a STRM file.
     /// </summary>
-    private static IEnumerable<(string Path, bool Ambiguous)> MovieNfos(string moviesRoot, GenreRewriteResult result)
+    private static IEnumerable<(string Path, bool Ambiguous)> MovieNfos(string moviesRoot, GenreRewriteResult result, CancellationToken cancellationToken)
     {
-        foreach (var dir in Folders(moviesRoot, result))
+        foreach (var dir in Folders(moviesRoot, result, cancellationToken))
         {
-            var files = FileNames(dir, result);
+            var files = FileNames(dir, result, cancellationToken);
             var nfo = FindNfo(dir, Path.GetFileName(dir) + ".nfo", files);
             if (nfo is not null && files.Any(f => f.EndsWith(".strm", StringComparison.OrdinalIgnoreCase)))
             {
@@ -339,12 +353,12 @@ public static class NfoGenreRewriter
     /// <summary>
     /// Series NFOs the sync writes: <c>tvshow.nfo</c> in a folder with STRM files below it.
     /// </summary>
-    private static IEnumerable<(string Path, bool Ambiguous)> ShowNfos(string seriesRoot, GenreRewriteResult result)
+    private static IEnumerable<(string Path, bool Ambiguous)> ShowNfos(string seriesRoot, GenreRewriteResult result, CancellationToken cancellationToken)
     {
-        foreach (var dir in Folders(seriesRoot, result))
+        foreach (var dir in Folders(seriesRoot, result, cancellationToken))
         {
-            var nfo = FindNfo(dir, "tvshow.nfo", FileNames(dir, result));
-            if (nfo is not null && HasStrmBelow(dir, result))
+            var nfo = FindNfo(dir, "tvshow.nfo", FileNames(dir, result, cancellationToken));
+            if (nfo is not null && HasStrmBelow(dir, result, cancellationToken))
             {
                 yield return nfo.Value;
             }
@@ -372,8 +386,9 @@ public static class NfoGenreRewriter
     /// The names of the files directly in a folder. A folder that cannot be listed is counted,
     /// so a file in it is not missed without a trace.
     /// </summary>
-    private static List<string> FileNames(string dir, GenreRewriteResult result)
+    private static List<string> FileNames(string dir, GenreRewriteResult result, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         try
         {
             return Directory.GetFiles(dir).Select(f => Path.GetFileName(f)).ToList();
@@ -389,7 +404,7 @@ public static class NfoGenreRewriter
     /// Every folder under a root, in a fixed order, without following symbolic links. Folders that
     /// cannot be read are counted and passed over, so one bad folder does not end the run.
     /// </summary>
-    private static IEnumerable<string> Folders(string root, GenreRewriteResult result)
+    private static IEnumerable<string> Folders(string root, GenreRewriteResult result, CancellationToken cancellationToken)
     {
         if (!Directory.Exists(root))
         {
@@ -407,6 +422,7 @@ public static class NfoGenreRewriter
         pending.Push(root);
         while (pending.Count > 0)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             string dir = pending.Pop();
             string[] children;
             try
@@ -422,6 +438,7 @@ public static class NfoGenreRewriter
             Array.Sort(children, StringComparer.Ordinal);
             for (int i = children.Length - 1; i >= 0; i--)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 if (IsLink(children[i]))
                 {
                     result.NoteFolder("Link");
@@ -447,7 +464,7 @@ public static class NfoGenreRewriter
         }
     }
 
-    private static bool HasStrmBelow(string dir, GenreRewriteResult result)
+    internal static bool HasStrmBelow(string dir, GenreRewriteResult result, CancellationToken cancellationToken)
     {
         // Not through linked folders, the same as the walk itself.
         var options = new EnumerationOptions
@@ -458,7 +475,18 @@ public static class NfoGenreRewriter
         };
         try
         {
-            return Directory.EnumerateFiles(dir, "*.strm", options).Any();
+            // Every entry, not a "*.strm" pattern: that would walk a whole tree without a match
+            // before giving a chance to stop.
+            foreach (var entry in new DirectoryInfo(dir).EnumerateFileSystemInfos("*", options))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (entry is FileInfo && entry.Name.EndsWith(".strm", StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+
+            return false;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {

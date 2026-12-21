@@ -122,7 +122,7 @@ public static class NfoWriter
 
         sb.AppendLine("</movie>");
 
-        await File.WriteAllTextAsync(nfoPath, sb.ToString(), Encoding.UTF8, cancellationToken).ConfigureAwait(false);
+        await WriteFileAsync(nfoPath, sb.ToString(), cancellationToken).ConfigureAwait(false);
         return true;
     }
 
@@ -194,7 +194,7 @@ public static class NfoWriter
 
         sb.AppendLine("</tvshow>");
 
-        await File.WriteAllTextAsync(nfoPath, sb.ToString(), Encoding.UTF8, cancellationToken).ConfigureAwait(false);
+        await WriteFileAsync(nfoPath, sb.ToString(), cancellationToken).ConfigureAwait(false);
         return true;
     }
 
@@ -251,9 +251,19 @@ public static class NfoWriter
 
         sb.AppendLine("</episodedetails>");
 
-        await File.WriteAllTextAsync(nfoPath, sb.ToString(), Encoding.UTF8, cancellationToken).ConfigureAwait(false);
+        await WriteFileAsync(nfoPath, sb.ToString(), cancellationToken).ConfigureAwait(false);
         return true;
     }
+
+    /// <summary>
+    /// Every NFO this plugin writes goes through here, so the genre rewrite never replaces a file
+    /// this writes at the same moment (see <see cref="NfoFileLock"/>).
+    /// </summary>
+    private static Task WriteFileAsync(string nfoPath, string content, CancellationToken cancellationToken)
+        => NfoFileLock.RunAsync(
+            nfoPath,
+            () => File.WriteAllTextAsync(nfoPath, content, Encoding.UTF8, cancellationToken),
+            cancellationToken);
 
     private static void AppendFileInfo(StringBuilder sb, VideoInfo? video, AudioInfo? audio, int? durationSecs)
     {

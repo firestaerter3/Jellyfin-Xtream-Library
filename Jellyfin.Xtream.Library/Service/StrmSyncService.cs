@@ -5859,7 +5859,7 @@ public partial class StrmSyncService
         {
             try
             {
-                File.Delete(Path.Combine(directory, sidecar));
+                DeleteSidecar(Path.Combine(directory, sidecar));
             }
             catch (IOException)
             {
@@ -5869,6 +5869,22 @@ public partial class StrmSyncService
             {
                 // Same.
             }
+        }
+    }
+
+    /// <summary>
+    /// Deletes a file; an NFO under its lock, so a genre rewrite busy with it cannot put it back.
+    /// </summary>
+    /// <param name="path">The file.</param>
+    internal static void DeleteSidecar(string path)
+    {
+        if (path.EndsWith(".nfo", StringComparison.OrdinalIgnoreCase))
+        {
+            NfoFileLock.Run(path, () => File.Delete(path));
+        }
+        else
+        {
+            File.Delete(path);
         }
     }
 
@@ -5894,7 +5910,7 @@ public partial class StrmSyncService
             {
                 if (IsFolderSidecarWrittenBySync(Path.GetFileName(file), Path.GetFileName(directory)))
                 {
-                    File.Delete(file);
+                    DeleteSidecar(file);
                 }
             }
         }
