@@ -34,7 +34,13 @@ namespace Jellyfin.Xtream.Library.Service;
 /// people, seasons and episodes alone and, unlike <c>Video.UpdateToRepositoryAsync</c>, does not
 /// copy images and texts to the other versions of a movie. <see cref="ItemUpdateType.MetadataImport"/>
 /// is below what Jellyfin's NFO savers react to, so no NFO is written. As with every save, Jellyfin
-/// measures an image again whose file changed, and stores a local copy of one that is a web address.
+/// measures an image again whose file changed.
+/// </para>
+/// <para>
+/// An image that is still a web address breaks all of that: Jellyfin then downloads it during the
+/// save and saves the item once more in its own way, which copies images, texts and genres to all
+/// versions of a movie, can write an NFO, and removes the image when the address is gone. Such an
+/// item is left alone.
 /// </para>
 /// </summary>
 internal sealed class GenreItemUpdate
@@ -104,7 +110,7 @@ internal sealed class GenreItemUpdate
     public void Compare(IReadOnlyCollection<string> genres)
     {
         // With the same genres as old and new, Apply never gets to a save.
-        if (Apply(genres, genres, false) is GenreItemOutcome.Locked or GenreItemOutcome.NotInJellyfin or GenreItemOutcome.NfoNotRead)
+        if (Apply(genres, genres, false) is GenreItemOutcome.Locked or GenreItemOutcome.WebImage or GenreItemOutcome.NotInJellyfin or GenreItemOutcome.NfoNotRead)
         {
             Outcome = null;
         }
@@ -112,6 +118,10 @@ internal sealed class GenreItemUpdate
 
     private static bool IsLocked(BaseItem item)
         => item.IsLocked || item.LockedFields.Contains(MetadataField.Genres);
+
+    // The images Jellyfin downloads during a save (LibraryManager.ImageNeedsRefresh).
+    private static bool HasWebImage(BaseItem item)
+        => item.ImageInfos.Any(i => i.Path is not null && !i.IsLocalFile);
 
     // Without regard to order: Jellyfin's metadata editor sorts the genres when any field is saved.
     private static bool SameGenres(IEnumerable<string> a, IEnumerable<string> b)
@@ -143,12 +153,19 @@ internal sealed class GenreItemUpdate
             return GenreItemOutcome.NfoNotRead;
         }
 
-        // Read before the item's fields: the file system can be slow, and nothing slow may stand
-        // between looking at the locks and genres and setting the genres.
+        // Read before the item's fields: the file system and the database can be slow, and nothing
+        // slow may stand between looking at the locks and genres and setting the genres.
         var nfoDate = File.GetLastWriteTimeUtc(_nfoPath);
+        bool versionHasWebImage = item is Movie main
+            && _libraryManager.GetLocalAlternateVersionIds(main).ToList().Any(id => _libraryManager.GetItemById(id) is { } version && HasWebImage(version));
         if (IsLocked(item!))
         {
             return GenreItemOutcome.Locked;
+        }
+
+        if (versionHasWebImage || HasWebImage(item!))
+        {
+            return GenreItemOutcome.WebImage;
         }
 
         if (leftToProviders)
@@ -229,6 +246,13 @@ internal sealed class GenreItemUpdate
         if (IsNewer(nfoDate, DateTime.UtcNow))
         {
             throw new InvalidOperationException("The date of the NFO is in the future.");
+        }
+
+        // Looked at before, but a refresh can have added one since, for example while the movie
+        // itself was being saved.
+        if (HasWebImage(item))
+        {
+            throw new InvalidOperationException("An image of the item is a web address.");
         }
 
         if (_dryRun)

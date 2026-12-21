@@ -427,6 +427,7 @@ public static class NfoGenreRewriter
     private static GenreRewriteOutcome? FileOutcome(GenreItemOutcome? item) => item switch
     {
         GenreItemOutcome.Locked => GenreRewriteOutcome.SkippedLockedItem,
+        GenreItemOutcome.WebImage => GenreRewriteOutcome.SkippedWebImage,
         GenreItemOutcome.Failed => GenreRewriteOutcome.SkippedItemFailed,
         _ => null,
     };

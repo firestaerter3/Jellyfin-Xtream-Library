@@ -27,6 +27,12 @@ public enum GenreItemOutcome
     /// <summary>The item, or its Genres field, is locked in Jellyfin.</summary>
     Locked,
 
+    /// <summary>
+    /// The item, or another version of the movie, has an image Jellyfin has not stored yet but
+    /// knows by web address only. A save would make Jellyfin change more than the genres.
+    /// </summary>
+    WebImage,
+
     /// <summary>The NFO is newer than the item, so Jellyfin's next scan reads it.</summary>
     WaitingForScan,
 

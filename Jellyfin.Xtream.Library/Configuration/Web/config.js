@@ -2439,6 +2439,8 @@ var XtreamLibraryConfig = (function () {
     },
 
     genreItemReasons: {
+        Locked: 'locked in Jellyfin',
+        WebImage: 'Jellyfin has not stored an image of it yet',
         WaitingForScan: 'NFO is newer, the next library scan reads it',
         OtherGenres: 'has other genres, maybe edited by hand',
         LeftToProviders: 'genres left to Jellyfin',
@@ -2459,9 +2461,11 @@ var XtreamLibraryConfig = (function () {
         // A missing folder is normal for a library with only movies or only series, but it can
         // also be a share that is not mounted, so it is no success either.
         var partial = Object.keys(data.FolderProblems || {}).length > 0;
-        var html = '<span style="color: ' + (failed ? 'red' : partial ? 'orange' : 'green') + ';">'
+        var webImages = ((data.ItemsLeft || {}).WebImage || 0) > 0;
+        var html = '<span style="color: ' + (failed ? 'red' : partial || webImages ? 'orange' : 'green') + ';">'
             + (failed ? 'Not everything worked. Look in the Jellyfin log, then run it again.<br>' : '')
             + (partial ? 'Not all library folders were looked at.<br>' : '')
+            + (webImages ? 'Some items were left alone with their NFO, because Jellyfin has not stored an image of them yet.<br>' : '')
             + XtreamLibraryConfig.escapeHtml(XtreamLibraryConfig.genreRewriteSummary(data)) + '</span>';
         [
             ['Failed in Jellyfin:', data.FailedFiles],
@@ -2488,12 +2492,12 @@ var XtreamLibraryConfig = (function () {
         var limit = XtreamLibraryConfig.parseGenreRewriteLimit(document.getElementById('txtGenreRewriteLimit').value);
         if (limit === null) {
             // Never fall back to "no limit": a trial with a mistyped limit would rewrite everything.
-            statusSpan.innerHTML = '<span style="color: red;">Enter a whole number of files, or 0 for no limit.</span>';
+            statusSpan.innerHTML = '<span style="color: red;">Enter a whole number, or 0 for no limit.</span>';
             return;
         }
         var scope = document.getElementById('selGenreRewriteScope').value || 'All';
         if (!dryRun && !window.confirm('Rewrite the genres of existing NFO files and their items in Jellyfin with the saved genre settings? There is no undo.'
-            + (limit > 0 ? ' At most ' + limit + ' files are changed.' : ''))) {
+            + (limit > 0 ? ' At most ' + limit + (limit === 1 ? ' movie or series is changed.' : ' movies and series are changed.') : ''))) {
             return;
         }
         statusSpan.innerHTML = '<span style="color: orange;">Working...</span>';

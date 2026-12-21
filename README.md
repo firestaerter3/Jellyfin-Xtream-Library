@@ -263,6 +263,10 @@ What happens to an item in Jellyfin:
 
 - **Locked, or its Genres field locked**: the item and its NFO are both left as they are. Unlock it
   and run again to include it.
+- **An image Jellyfin has not stored yet** (it still has the image's web address, for the item or for
+  another version of the movie): the item and its NFO are both left as they are and counted. Saving
+  such an item makes Jellyfin change more than the genres. Run again after Jellyfin has stored the
+  image, which it tries at the next save of the item, for example when you edit it.
 - **Genres that differ from its NFO**: left as they are and listed, because you may have edited them.
   The plugin cannot tell an edit from an old value; change them in Jellyfin if you want the NFO's.
 - **A movie with several versions**: each version is saved on its own, and only its genres change. A

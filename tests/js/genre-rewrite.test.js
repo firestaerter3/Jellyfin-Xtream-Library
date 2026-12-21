@@ -10,7 +10,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert');
-const { loadConfig } = require('./helpers/config-harness');
+const { loadConfig, element, withDocument } = require('./helpers/config-harness');
 
 test('dry run summary says what would change and lists skip reasons', () => {
     const config = loadConfig();
@@ -89,4 +89,39 @@ test('items left with other genres are listed by name', () => {
     const config = loadConfig();
     const html = config.genreRewriteHtml({ DryRun: true, ItemsLeft: { OtherGenres: 1 }, OtherGenresFiles: ['Movies/A.nfo'] });
     assert.match(html, /edit them in Jellyfin:<br>Movies\/A\.nfo/);
+});
+
+test('items left because of an image that is not stored yet are orange, with their own reason', () => {
+    const config = loadConfig();
+    const html = config.genreRewriteHtml({ Changed: 3, ItemsChanged: 3, Skipped: { SkippedWebImage: 2 }, ItemsLeft: { WebImage: 2 } });
+    assert.match(html, /color: orange/);
+    assert.doesNotMatch(html, /color: (green|red)/);
+    assert.match(html, /Some items were left alone with their NFO/);
+    assert.match(html, /left alone \(Jellyfin has not stored an image of it yet\) 2/);
+    assert.match(config.genreRewriteHtml({ ItemFailures: 1, ItemsLeft: { WebImage: 1 } }), /color: red/);
+});
+
+test('the question before a real run says what the limit counts', () => {
+    const config = loadConfig();
+    const ask = (limit) => {
+        const restore = withDocument({
+            genreRewriteStatus: element(),
+            chkGenreRewriteDryRun: element({ checked: false }),
+            txtGenreRewriteLimit: element({ value: limit }),
+            selGenreRewriteScope: element({ value: 'All' }),
+        });
+        const previous = global.window;
+        let question = null;
+        global.window = { confirm: (text) => { question = text; return false; } };
+        try {
+            config.rewriteGenres();
+        } finally {
+            restore();
+            if (previous === undefined) { delete global.window; } else { global.window = previous; }
+        }
+        return question;
+    };
+    assert.match(ask('5'), /There is no undo\. At most 5 movies and series are changed\.$/);
+    assert.match(ask('1'), /At most 1 movie or series is changed\.$/);
+    assert.match(ask('0'), /There is no undo\.$/);
 });

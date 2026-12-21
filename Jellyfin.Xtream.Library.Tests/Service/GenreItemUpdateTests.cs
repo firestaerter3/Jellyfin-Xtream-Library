@@ -187,6 +187,104 @@ public class GenreItemUpdateTests : IDisposable
     }
 
     [Fact]
+    public async Task WebImageOnTheItem_ItemAndNfoAreLeft_AndHandledOnceTheImageIsStored()
+    {
+        var nfo = await WriteMovieAsync("Movie A (2001)", "Komödie");
+        var show = await WriteShowAsync("Show A (2010)", "Komödie");
+        var movie = AddMovie(nfo, "Komödie");
+        var series = AddSeries(show, "Komödie");
+        var before = await File.ReadAllBytesAsync(nfo);
+        var beforeShow = await File.ReadAllBytesAsync(show);
+        movie.ImageInfos = [Image("/poster.jpg"), Image("https://example.invalid/fanart.jpg")];
+        series.ImageInfos = [Image("HTTP://example.invalid/poster.jpg")];
+
+        var dry = Run(dryRun: true);
+        var result = Run();
+
+        dry.ItemsLeft.Should().BeEquivalentTo(result.ItemsLeft);
+        result.ItemsLeft.Should().BeEquivalentTo(new Dictionary<string, int> { ["WebImage"] = 2 });
+        result.Skipped.Should().BeEquivalentTo(new Dictionary<string, int> { ["SkippedWebImage"] = 2 });
+        result.Changed.Should().Be(0);
+        result.ItemsChanged.Should().Be(0);
+        _saves.Should().BeEmpty();
+        movie.Genres.Should().Equal("Komödie");
+        (await File.ReadAllBytesAsync(nfo)).Should().Equal(before);
+        (await File.ReadAllBytesAsync(show)).Should().Equal(beforeShow);
+        File.GetLastWriteTimeUtc(nfo).Should().Be(NfoDate);
+
+        movie.ImageInfos = [Image("/poster.jpg"), Image("/fanart.jpg")];
+        series.ImageInfos = [];
+        Run().ItemsChanged.Should().Be(2);
+        Genres(nfo).Should().Equal("Comedy");
+        Genres(show).Should().Equal("Comedy");
+    }
+
+    [Fact]
+    public async Task WebImageOnAnotherVersion_TheMovieAllItsVersionsAndTheNfoAreLeft()
+    {
+        var nfo = await WriteMovieAsync("Movie A (2001)", "Komödie");
+        var movie = AddMovie(nfo, "Komödie");
+        movie.ImageInfos = [Image("/poster.jpg")];
+        var version = AddVersion(movie, "Movie A (2001) - 4K.strm", "Komödie");
+        version.ImageInfos = [Image("https://example.invalid/poster.jpg")];
+        var before = await File.ReadAllBytesAsync(nfo);
+
+        var result = Run();
+
+        result.ItemsLeft.Should().BeEquivalentTo(new Dictionary<string, int> { ["WebImage"] = 1 });
+        result.Skipped.Should().BeEquivalentTo(new Dictionary<string, int> { ["SkippedWebImage"] = 1 });
+        _saves.Should().BeEmpty();
+        movie.Genres.Should().Equal("Komödie");
+        version.Genres.Should().Equal("Komödie");
+        (await File.ReadAllBytesAsync(nfo)).Should().Equal(before);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ImageCheckFails_NothingIsSaved_AndItIsCounted(bool versionList)
+    {
+        var nfo = await WriteMovieAsync("Movie A (2001)", "Komödie");
+        var movie = AddMovie(nfo, "Komödie");
+        var version = AddVersion(movie, "Movie A (2001) - 4K.strm", "Komödie");
+        var before = await File.ReadAllBytesAsync(nfo);
+        if (versionList)
+        {
+            _library.Setup(l => l.GetLocalAlternateVersionIds(It.IsAny<Video>())).Throws(new InvalidOperationException("database is locked"));
+        }
+        else
+        {
+            _library.Setup(l => l.GetItemById(version.Id)).Throws(new InvalidOperationException("database is locked"));
+        }
+
+        var result = Run();
+
+        result.ItemFailures.Should().Be(1);
+        result.Skipped.Should().BeEquivalentTo(new Dictionary<string, int> { ["SkippedItemFailed"] = 1 });
+        result.Changed.Should().Be(0);
+        result.ItemsChanged.Should().Be(0);
+        _saves.Should().BeEmpty();
+        movie.Genres.Should().Equal("Komödie");
+        (await File.ReadAllBytesAsync(nfo)).Should().Equal(before);
+    }
+
+    [Fact]
+    public async Task WebImageAddedToAVersionDuringTheRun_TheVersionIsNotSaved()
+    {
+        var nfo = await WriteMovieAsync("Movie A (2001)", "Komödie");
+        var movie = AddMovie(nfo, "Komödie");
+        var version = AddVersion(movie, "Movie A (2001) - 4K.strm", "Komödie");
+        _onSave = _ => version.ImageInfos = [Image("https://example.invalid/poster.jpg")];
+
+        var result = Run();
+
+        result.ItemFailures.Should().Be(1);
+        _saves.Select(s => s.Item).Should().Equal(movie);
+        version.Genres.Should().Equal("Komödie");
+        Genres(nfo).Should().Equal("Komödie");
+    }
+
+    [Fact]
     public async Task NfoNewerThanTheItem_IsLeftToTheScan_BeforeAnythingIsSaved()
     {
         // The item has exactly the NFO's old genres, so only the date holds the save back.
@@ -564,6 +662,8 @@ public class GenreItemUpdateTests : IDisposable
         movieB.Genres.Should().Equal("Komödie");
         Genres(b).Should().Equal("Komödie");
     }
+
+    private static ItemImageInfo Image(string path) => new() { Path = path, Type = ImageType.Primary };
 
     private static Guid IdFor(string path, Type type) => new(SHA256.HashData(Encoding.UTF8.GetBytes(type.FullName + path)).AsSpan(0, 16));
 

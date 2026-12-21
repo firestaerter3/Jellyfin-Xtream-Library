@@ -60,6 +60,13 @@ public enum GenreRewriteOutcome
     /// </summary>
     SkippedLockedItem,
 
+    /// <summary>
+    /// An image of the item, or of another version of the movie, is still a web address
+    /// (<see cref="GenreItemOutcome.WebImage"/>). The file was left alone too, so a run after
+    /// Jellyfin has stored the image handles both.
+    /// </summary>
+    SkippedWebImage,
+
     /// <summary>Updating the item in Jellyfin failed. The file was left alone, so the next run tries again.</summary>
     SkippedItemFailed,
 }
