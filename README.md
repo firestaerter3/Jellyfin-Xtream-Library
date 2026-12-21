@@ -244,9 +244,11 @@ the movie, and again when it adds a STRM file to a movie that already exists, su
 (unless the provider's details for it cannot be fetched). That write replaces the movie's NFO, so
 these settings then apply to that movie too, without a dry run. All other existing items get them
 only through **Rewrite Genres** in the same section. It applies the saved settings to the movie and
-series NFOs this plugin wrote earlier and changes only their genre lines.
+series NFOs this plugin wrote earlier and changes only their genre lines, and gives the same movies and
+series in Jellyfin the same genres. That needs no metadata refresh, so the rest of the item, such as
+the role names in the cast list, stays as it is. The NFO keeps its date, so no scan reads it again.
 A file from which Jellyfin already reads the wanted genres is left as it is, also when they share one
-line (`Comedy / Drama`), so Jellyfin does not have to read those items again. Files that do not look
+line (`Comedy / Drama`). Files that do not look
 exactly like this plugin's own, or cannot be read, are skipped and counted, and so are folders with
 two NFOs whose names differ only in case. It cannot tell the plugin's file from a hand edit that
 kept its exact layout, so start with a dry run. Each file is replaced through a temporary file, and
@@ -254,9 +256,29 @@ only if it still holds what was read just before, so a failure never leaves a ha
 file is only written when the same settings would leave the new genres as they are, so a second run
 changes nothing; mappings that would keep changing a file are reported instead. Folders that are
 missing or cannot be read are reported too, and folder links are not followed. It defaults to a dry
-run, can stop after a given number of changed files, and refuses to run during a sync. Jellyfin
-reads the new genres at its next refresh of those items; with the TMDb option on, that refresh has
-to replace all metadata for TMDb to fill them in.
+run, can stop after a given number of changed movies and series, and refuses to run during a sync or a
+library scan. There is no undo, so back up Jellyfin's database and the library folder first.
+
+What happens to an item in Jellyfin:
+
+- **Locked, or its Genres field locked**: the item and its NFO are both left as they are. Unlock it
+  and run again to include it.
+- **Genres that differ from its NFO**: left as they are and listed, because you may have edited them.
+  The plugin cannot tell an edit from an old value; change them in Jellyfin if you want the NFO's.
+- **A movie with several versions**: each version is saved on its own, and only its genres change. A
+  version that is locked or has other genres is left; it gets the movie's genres when Jellyfin next
+  saves the movie.
+- **An NFO that is newer than the item**: left to the next library scan, which reads that NFO anyway.
+- **Not in Jellyfin yet, or an NFO Jellyfin does not read** (its name differs from the STRM file's):
+  counted; only the NFO changes.
+- **The TMDb option is on and the item has a TMDb id**: the item keeps its genres until TMDb supplies
+  new ones, when you refresh it with "Replace all metadata" or at the library's automatic refresh.
+- **Your mappings drop all its genres**: the item ends up without genres.
+
+If an item cannot be saved, its NFO is left alone too, the page reports an error, and the next run
+tries it again. A run that was cut short is finished by the next one. On a large library a run can
+take several minutes; when the page or a reverse proxy closes the connection, it stops between two
+files. An edit made in Jellyfin at the very moment the same item is being saved can be lost.
 
 ### Live TV Setup
 
@@ -334,7 +356,7 @@ Once enabled, go to **Dashboard → Live TV** in Jellyfin — the Xtream Library
 | `/XtreamLibrary/CleanMovies` | POST | Delete all Movies library content |
 | `/XtreamLibrary/CleanSeries` | POST | Delete all Series library content |
 | `/XtreamLibrary/ClearMetadataCache` | POST | Clear metadata lookup cache |
-| `/XtreamLibrary/RewriteGenres` | POST | Apply the genre settings to existing NFOs (`?dryRun=true&limit=0&scope=All`) |
+| `/XtreamLibrary/RewriteGenres` | POST | Apply the genre settings to existing NFOs and their items in Jellyfin (`?dryRun=true&limit=0&scope=All`) |
 | `/XtreamLibrary/LiveTv/RefreshCache` | POST | Refresh Live TV M3U/EPG cache |
 | `/XtreamLibrary/LiveTv.m3u` | GET | M3U playlist (no auth; only with Publish Playlists on) |
 | `/XtreamLibrary/Epg.xml` | GET | XMLTV EPG data (no auth) |

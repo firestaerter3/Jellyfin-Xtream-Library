@@ -21,7 +21,7 @@ test('dry run summary says what would change and lists skip reasons', () => {
         Unchanged: 5,
         Skipped: { SkippedNotOurs: 1 },
     });
-    assert.strictEqual(line, 'Dry run: scanned 10, would change 4, unchanged 5, skipped (NotOurs) 1.');
+    assert.strictEqual(line, 'NFO files: Dry run: scanned 10, would change 4, unchanged 5, skipped (NotOurs) 1. Items in Jellyfin: would change 0.');
 });
 
 test('a real run that stopped at the limit says so', () => {
@@ -34,7 +34,7 @@ test('a real run that stopped at the limit says so', () => {
         Skipped: {},
         StoppedAtLimit: true,
     });
-    assert.strictEqual(line, 'scanned 1, changed 1, unchanged 0, stopped at the limit.');
+    assert.strictEqual(line, 'NFO files: scanned 1, changed 1, unchanged 0, stopped at the limit. Items in Jellyfin: changed 0.');
 });
 
 test('the limit field accepts only whole numbers, never falling back to no limit', () => {
@@ -49,5 +49,37 @@ test('the limit field accepts only whole numbers, never falling back to no limit
 test('folders that were not walked are reported', () => {
     const config = loadConfig();
     const line = config.genreRewriteSummary({ DryRun: true, Scanned: 0, Changed: 0, Unchanged: 0, Skipped: {}, FolderProblems: { Missing: 1 } });
-    assert.strictEqual(line, 'Dry run: scanned 0, would change 0, unchanged 0, folders not walked (Missing) 1.');
+    assert.strictEqual(line, 'NFO files: Dry run: scanned 0, would change 0, unchanged 0, folders not walked (Missing) 1. Items in Jellyfin: would change 0.');
+});
+
+test('items in Jellyfin are reported: changed, other versions, left alone and failed', () => {
+    const config = loadConfig();
+    const line = config.genreRewriteSummary({
+        Scanned: 9, Changed: 8, Unchanged: 1, Skipped: {}, StoppedForScan: true,
+        ItemsChanged: 5, VersionsChanged: 2, VersionsLeft: 1, ItemFailures: 3,
+        ItemsLeft: { OtherGenres: 1, SomethingNew: 4 },
+    });
+    assert.strictEqual(line, 'NFO files: scanned 9, changed 8, unchanged 1, stopped because a library scan started. '
+        + 'Items in Jellyfin: changed 5, changed 2 other movie version(s), left alone (has other genres, maybe edited by hand) 1, '
+        + 'left alone (SomethingNew) 4, left alone (other movie versions, locked or with other genres) 1, FAILED 3.');
+});
+
+test('a failure is never shown as a success', () => {
+    const config = loadConfig();
+    const failedItem = config.genreRewriteHtml({ Changed: 5, ItemsChanged: 5, ItemFailures: 1, FailedFiles: ['Movies/<A>.nfo'] });
+    assert.match(failedItem, /color: red/);
+    assert.doesNotMatch(failedItem, /color: green/);
+    assert.match(failedItem, /Not everything worked/);
+    assert.match(failedItem, /Failed in Jellyfin:<br>Movies\/&lt;A&gt;\.nfo/);
+    assert.match(config.genreRewriteHtml({ Changed: 5, Skipped: { SkippedIoError: 1 } }), /color: red/);
+
+    const good = config.genreRewriteHtml({ Changed: 1, ItemsChanged: 1, Skipped: { SkippedNotOurs: 1 }, ChangedFiles: ['Movies/A.nfo'] });
+    assert.match(good, /color: green/);
+    assert.doesNotMatch(good, /color: red/);
+});
+
+test('items left with other genres are listed by name', () => {
+    const config = loadConfig();
+    const html = config.genreRewriteHtml({ DryRun: true, ItemsLeft: { OtherGenres: 1 }, OtherGenresFiles: ['Movies/A.nfo'] });
+    assert.match(html, /edit them in Jellyfin:<br>Movies\/A\.nfo/);
 });

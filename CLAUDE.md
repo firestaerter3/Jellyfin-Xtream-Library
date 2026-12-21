@@ -262,7 +262,7 @@ words, since they could reproduce it and we could not.
 | `/XtreamLibrary/CleanMovies` | POST | Delete all Movies library content |
 | `/XtreamLibrary/CleanSeries` | POST | Delete all Series library content |
 | `/XtreamLibrary/ClearMetadataCache` | POST | Clear metadata lookup cache |
-| `/XtreamLibrary/RewriteGenres` | POST | Apply the genre settings to existing NFOs (dry run by default) |
+| `/XtreamLibrary/RewriteGenres` | POST | Apply the genre settings to existing NFOs and their items in Jellyfin (dry run by default) |
 | `/XtreamLibrary/LiveTv/RefreshCache` | POST | Refresh Live TV cache |
 
 ## Code Analysis

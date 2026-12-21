@@ -53,4 +53,13 @@ public enum GenreRewriteOutcome
     /// is not clear which one Jellyfin reads; none of them was touched.
     /// </summary>
     SkippedAmbiguousName,
+
+    /// <summary>
+    /// The item, or its Genres field, is locked in Jellyfin. The file was left alone too, so a run
+    /// after unlocking handles both.
+    /// </summary>
+    SkippedLockedItem,
+
+    /// <summary>Updating the item in Jellyfin failed. The file was left alone, so the next run tries again.</summary>
+    SkippedItemFailed,
 }

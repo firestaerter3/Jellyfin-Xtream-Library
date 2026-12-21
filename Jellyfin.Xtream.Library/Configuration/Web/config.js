@@ -2396,7 +2396,8 @@ var XtreamLibraryConfig = (function () {
         });
     },
 
-    // One line of counts for the genre rewrite. Skip reasons come from the server's enum names.
+    // Counts for the genre rewrite: one sentence about the NFO files, one about the items in
+    // Jellyfin. Reasons come from the server's enum names.
     genreRewriteSummary: function (data) {
         var parts = [
             (data.DryRun ? 'Dry run: ' : '') + 'scanned ' + (data.Scanned || 0),
@@ -2417,7 +2418,55 @@ var XtreamLibraryConfig = (function () {
         Object.keys(folders).sort().forEach(function (reason) {
             parts.push('folders not walked (' + reason + ') ' + folders[reason]);
         });
-        return parts.join(', ') + '.';
+        if (data.StoppedForScan) {
+            parts.push('stopped because a library scan started');
+        }
+        var items = [(data.DryRun ? 'would change ' : 'changed ') + (data.ItemsChanged || 0)];
+        if (data.VersionsChanged) {
+            items.push((data.DryRun ? 'would change ' : 'changed ') + data.VersionsChanged + ' other movie version(s)');
+        }
+        var left = data.ItemsLeft || {};
+        Object.keys(left).sort().forEach(function (reason) {
+            items.push('left alone (' + (XtreamLibraryConfig.genreItemReasons[reason] || reason) + ') ' + left[reason]);
+        });
+        if (data.VersionsLeft) {
+            items.push('left alone (other movie versions, locked or with other genres) ' + data.VersionsLeft);
+        }
+        if (data.ItemFailures) {
+            items.push('FAILED ' + data.ItemFailures);
+        }
+        return 'NFO files: ' + parts.join(', ') + '. Items in Jellyfin: ' + items.join(', ') + '.';
+    },
+
+    genreItemReasons: {
+        WaitingForScan: 'NFO is newer, the next library scan reads it',
+        OtherGenres: 'has other genres, maybe edited by hand',
+        LeftToProviders: 'genres left to Jellyfin',
+        NotInJellyfin: 'not in Jellyfin yet',
+        NfoNotRead: 'Jellyfin does not read this NFO'
+    },
+
+    // Whether something went wrong, so the result is not shown as a success.
+    genreRewriteFailed: function (data) {
+        return (data.ItemFailures || 0) > 0 || ((data.Skipped || {}).SkippedIoError || 0) > 0;
+    },
+
+    // The result as HTML: the counts, an error when something failed, and the first file names.
+    genreRewriteHtml: function (data) {
+        var failed = XtreamLibraryConfig.genreRewriteFailed(data);
+        var html = '<span style="color: ' + (failed ? 'red' : 'green') + ';">'
+            + (failed ? 'Not everything worked. Look in the Jellyfin log, then run it again.<br>' : '')
+            + XtreamLibraryConfig.escapeHtml(XtreamLibraryConfig.genreRewriteSummary(data)) + '</span>';
+        [
+            ['Failed in Jellyfin:', data.FailedFiles],
+            ['Item left alone because it has other genres; to change them, edit them in Jellyfin:', data.OtherGenresFiles],
+            [data.DryRun ? 'NFO files that would change:' : 'Changed NFO files:', data.ChangedFiles]
+        ].forEach(function (list) {
+            if ((list[1] || []).length > 0) {
+                html += '<br><br>' + list[0] + '<br>' + list[1].map(XtreamLibraryConfig.escapeHtml).join('<br>');
+            }
+        });
+        return html;
     },
 
     // A whole number of files, 0 meaning no limit; null for anything else (empty, negative,
@@ -2437,7 +2486,7 @@ var XtreamLibraryConfig = (function () {
             return;
         }
         var scope = document.getElementById('selGenreRewriteScope').value || 'All';
-        if (!dryRun && !window.confirm('Rewrite the genre lines of existing NFO files with the saved genre settings?'
+        if (!dryRun && !window.confirm('Rewrite the genres of existing NFO files and their items in Jellyfin with the saved genre settings? There is no undo.'
             + (limit > 0 ? ' At most ' + limit + ' files are changed.' : ''))) {
             return;
         }
@@ -2454,11 +2503,7 @@ var XtreamLibraryConfig = (function () {
             });
         }).then(function (r) {
             if (r.ok) {
-                var files = (r.data.ChangedFiles || []).length > 0
-                    ? '<br>' + r.data.ChangedFiles.map(XtreamLibraryConfig.escapeHtml).join('<br>')
-                    : '';
-                statusSpan.innerHTML = '<span style="color: green;">'
-                    + XtreamLibraryConfig.escapeHtml(XtreamLibraryConfig.genreRewriteSummary(r.data)) + '</span>' + files;
+                statusSpan.innerHTML = XtreamLibraryConfig.genreRewriteHtml(r.data);
             } else {
                 statusSpan.innerHTML = '<span style="color: red;">'
                     + XtreamLibraryConfig.escapeHtml((r.data && r.data.Message) || 'Failed.') + '</span>';
