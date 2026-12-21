@@ -240,6 +240,68 @@ public class GenreItemUpdateTests : IDisposable
     }
 
     [Theory]
+    [InlineData("web image")]
+    [InlineData("web image on a version")]
+    [InlineData("locked")]
+    [InlineData("locked, newer NFO")]
+    [InlineData("genres locked")]
+    public async Task UnchangedNfo_OtherGenresAreListed_AlsoWithAWebImageOrALock(string state)
+    {
+        var nfo = await WriteMovieAsync("Movie A (2001)", "Comedy");
+        var movie = AddMovie(nfo, "Komödie");
+        switch (state)
+        {
+            case "web image":
+                movie.ImageInfos = [Image("https://example.invalid/poster.jpg")];
+                break;
+            case "web image on a version":
+                AddVersion(movie, "Movie A (2001) - 4K.strm", "Comedy").ImageInfos = [Image("https://example.invalid/poster.jpg")];
+                break;
+            case "genres locked":
+                movie.LockedFields = [MetadataField.Genres];
+                break;
+            default:
+                movie.IsLocked = true;
+                break;
+        }
+
+        if (state == "locked, newer NFO")
+        {
+            movie.DateLastSaved = NfoDate.AddMinutes(-2);
+        }
+
+        var result = Run();
+
+        result.Unchanged.Should().Be(1);
+        result.ItemsLeft.Should().BeEquivalentTo(new Dictionary<string, int> { ["OtherGenres"] = 1 });
+        result.OtherGenresFiles.Should().Equal(Path.Combine("Movies", "Movie A (2001)", "Movie A (2001).nfo"));
+        _saves.Should().BeEmpty();
+
+        // With the right genres there is nothing to report.
+        movie.Genres = ["Comedy"];
+        Run().ItemsLeft.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task VersionThatCannotBeRead_NothingIsSaved_AndItIsCounted()
+    {
+        var nfo = await WriteMovieAsync("Movie A (2001)", "Komödie");
+        var movie = AddMovie(nfo, "Komödie");
+        var version = AddVersion(movie, "Movie A (2001) - 4K.strm", "Komödie");
+        _items.Remove(version.Id);
+        var before = await File.ReadAllBytesAsync(nfo);
+
+        var result = Run();
+
+        result.ItemFailures.Should().Be(1);
+        result.Skipped.Should().BeEquivalentTo(new Dictionary<string, int> { ["SkippedItemFailed"] = 1 });
+        result.Changed.Should().Be(0);
+        _saves.Should().BeEmpty();
+        movie.Genres.Should().Equal("Komödie");
+        (await File.ReadAllBytesAsync(nfo)).Should().Equal(before);
+    }
+
+    [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public async Task ImageCheckFails_NothingIsSaved_AndItIsCounted(bool versionList)

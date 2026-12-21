@@ -50,6 +50,7 @@ internal sealed class GenreItemUpdate
     private readonly string _nfoPath;
     private readonly bool _isMovie;
     private readonly bool _dryRun;
+    private bool _compareOnly;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="GenreItemUpdate"/> class.
@@ -109,8 +110,10 @@ internal sealed class GenreItemUpdate
     /// <param name="genres">The genres Jellyfin reads from the NFO.</param>
     public void Compare(IReadOnlyCollection<string> genres)
     {
-        // With the same genres as old and new, Apply never gets to a save.
-        if (Apply(genres, genres, false) is GenreItemOutcome.Locked or GenreItemOutcome.WebImage or GenreItemOutcome.NotInJellyfin or GenreItemOutcome.NfoNotRead)
+        // With the same genres as old and new, Apply never gets to a save, so a lock or an image
+        // that is still a web address is no reason to pass over the item.
+        _compareOnly = true;
+        if (Apply(genres, genres, false) is GenreItemOutcome.NotInJellyfin or GenreItemOutcome.NfoNotRead)
         {
             Outcome = null;
         }
@@ -156,14 +159,16 @@ internal sealed class GenreItemUpdate
         // Read before the item's fields: the file system and the database can be slow, and nothing
         // slow may stand between looking at the locks and genres and setting the genres.
         var nfoDate = File.GetLastWriteTimeUtc(_nfoPath);
-        bool versionHasWebImage = item is Movie main
-            && _libraryManager.GetLocalAlternateVersionIds(main).ToList().Any(id => _libraryManager.GetItemById(id) is { } version && HasWebImage(version));
-        if (IsLocked(item!))
+        bool versionHasWebImage = !_compareOnly && item is Movie main
+            && _libraryManager.GetLocalAlternateVersionIds(main).ToList().Any(id => HasWebImage(
+                _libraryManager.GetItemById(id) ?? throw new InvalidOperationException("Another version of the movie could not be read.")));
+        bool locked = IsLocked(item!);
+        if (locked && !_compareOnly)
         {
             return GenreItemOutcome.Locked;
         }
 
-        if (versionHasWebImage || HasWebImage(item!))
+        if (!_compareOnly && (versionHasWebImage || HasWebImage(item!)))
         {
             return GenreItemOutcome.WebImage;
         }
@@ -179,8 +184,8 @@ internal sealed class GenreItemUpdate
         if (!SameGenres(item!.Genres, newGenres))
         {
             // Before anything is saved: a save makes the item newer than the NFO, and the scan
-            // would then miss whatever else changed in the NFO.
-            if (IsNewer(nfoDate, item.DateLastSaved))
+            // would then miss whatever else changed in the NFO. No scan reads it for a locked item.
+            if (!locked && IsNewer(nfoDate, item.DateLastSaved))
             {
                 return GenreItemOutcome.WaitingForScan;
             }
