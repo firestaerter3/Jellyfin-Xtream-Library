@@ -49,7 +49,7 @@ public sealed class GenreRewriteResult
     /// <summary>Gets or sets the number of other versions of those movies whose genres were set (or would be).</summary>
     public int VersionsChanged { get; set; }
 
-    /// <summary>Gets or sets the number of other versions left alone: locked, or with other genres.</summary>
+    /// <summary>Gets or sets the number of other versions left alone: locked, with other genres, or with a newer NFO.</summary>
     public int VersionsLeft { get; set; }
 
     /// <summary>Gets the number of items in Jellyfin that were left alone, per reason.</summary>

@@ -238,6 +238,50 @@ public class GenreItemUpdateTests : IDisposable
         Genres(a).Should().Equal("Comedy");
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ClockSetBack_TheItemIsNotSaved_AndItIsReported(bool dryRun)
+    {
+        // A save now would give the item a date before the NFO's, and the scan would read the NFO.
+        var nfo = await WriteMovieAsync("Movie A (2001)", "Komödie");
+        var movie = AddMovie(nfo, "Komödie");
+        File.SetLastWriteTimeUtc(nfo, DateTime.UtcNow.AddHours(1));
+        movie.DateLastSaved = DateTime.UtcNow.AddHours(1);
+
+        var result = Run(dryRun);
+
+        result.ItemFailures.Should().Be(1);
+        result.ItemsChanged.Should().Be(0);
+        _saves.Should().BeEmpty();
+        movie.Genres.Should().Equal("Komödie");
+        Genres(nfo).Should().Equal("Komödie");
+    }
+
+    [Fact]
+    public async Task FileDateAndModeChangedDuringTheSave_AreKept()
+    {
+        var nfo = await WriteMovieAsync("Movie A (2001)", "Komödie");
+        AddMovie(nfo, "Komödie");
+        var touched = NfoDate.AddDays(1);
+        _onSave = _ =>
+        {
+            File.SetLastWriteTimeUtc(nfo, touched);
+            if (!OperatingSystem.IsWindows())
+            {
+                File.SetUnixFileMode(nfo, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+            }
+        };
+
+        Run().Changed.Should().Be(1);
+
+        File.GetLastWriteTimeUtc(nfo).Should().Be(touched);
+        if (!OperatingSystem.IsWindows())
+        {
+            File.GetUnixFileMode(nfo).Should().Be(UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        }
+    }
+
     [Fact]
     public async Task ItemSaveFails_KeepsGenresSomeoneElseSetMeanwhile()
     {

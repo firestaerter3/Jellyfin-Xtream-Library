@@ -2430,7 +2430,7 @@ var XtreamLibraryConfig = (function () {
             items.push('left alone (' + (XtreamLibraryConfig.genreItemReasons[reason] || reason) + ') ' + left[reason]);
         });
         if (data.VersionsLeft) {
-            items.push('left alone (other movie versions, locked or with other genres) ' + data.VersionsLeft);
+            items.push('left alone (other movie versions: locked, other genres or a newer NFO) ' + data.VersionsLeft);
         }
         if (data.ItemFailures) {
             items.push('FAILED ' + data.ItemFailures);
@@ -2448,14 +2448,20 @@ var XtreamLibraryConfig = (function () {
 
     // Whether something went wrong, so the result is not shown as a success.
     genreRewriteFailed: function (data) {
-        return (data.ItemFailures || 0) > 0 || ((data.Skipped || {}).SkippedIoError || 0) > 0;
+        return (data.ItemFailures || 0) > 0
+            || ((data.Skipped || {}).SkippedIoError || 0) > 0
+            || ((data.FolderProblems || {}).Unreadable || 0) > 0;
     },
 
     // The result as HTML: the counts, an error when something failed, and the first file names.
     genreRewriteHtml: function (data) {
         var failed = XtreamLibraryConfig.genreRewriteFailed(data);
-        var html = '<span style="color: ' + (failed ? 'red' : 'green') + ';">'
+        // A missing folder is normal for a library with only movies or only series, but it can
+        // also be a share that is not mounted, so it is no success either.
+        var partial = Object.keys(data.FolderProblems || {}).length > 0;
+        var html = '<span style="color: ' + (failed ? 'red' : partial ? 'orange' : 'green') + ';">'
             + (failed ? 'Not everything worked. Look in the Jellyfin log, then run it again.<br>' : '')
+            + (partial ? 'Not all library folders were looked at.<br>' : '')
             + XtreamLibraryConfig.escapeHtml(XtreamLibraryConfig.genreRewriteSummary(data)) + '</span>';
         [
             ['Failed in Jellyfin:', data.FailedFiles],

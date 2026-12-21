@@ -71,7 +71,7 @@ internal sealed class GenreItemUpdate
     /// <summary>Gets the number of other versions of the movie that were saved.</summary>
     public int VersionsChanged { get; private set; }
 
-    /// <summary>Gets the number of other versions left alone: locked, or with other genres.</summary>
+    /// <summary>Gets the number of other versions left alone: locked, with other genres, or with a newer NFO.</summary>
     public int VersionsLeft { get; private set; }
 
     /// <summary>
@@ -118,8 +118,8 @@ internal sealed class GenreItemUpdate
         => a.ToHashSet(StringComparer.Ordinal).SetEquals(b);
 
     // The rule of Jellyfin's NFO provider (BaseNfoProvider.HasChanged). A missing file is not newer.
-    private static bool IsNewer(string nfoPath, BaseItem item)
-        => File.GetLastWriteTimeUtc(nfoPath) - item.DateLastSaved > TimeSpan.FromMinutes(1);
+    private static bool IsNewer(DateTime nfoDate, DateTime saved)
+        => nfoDate - saved > TimeSpan.FromMinutes(1);
 
     private GenreItemOutcome ApplyCore(IReadOnlyCollection<string> oldGenres, IReadOnlyCollection<string> newGenres, bool leftToProviders)
     {
@@ -143,6 +143,9 @@ internal sealed class GenreItemUpdate
             return GenreItemOutcome.NfoNotRead;
         }
 
+        // Read before the item's fields: the file system can be slow, and nothing slow may stand
+        // between looking at the locks and genres and setting the genres.
+        var nfoDate = File.GetLastWriteTimeUtc(_nfoPath);
         if (IsLocked(item!))
         {
             return GenreItemOutcome.Locked;
@@ -160,7 +163,7 @@ internal sealed class GenreItemUpdate
         {
             // Before anything is saved: a save makes the item newer than the NFO, and the scan
             // would then miss whatever else changed in the NFO.
-            if (IsNewer(_nfoPath, item))
+            if (IsNewer(nfoDate, item.DateLastSaved))
             {
                 return GenreItemOutcome.WaitingForScan;
             }
@@ -170,7 +173,7 @@ internal sealed class GenreItemUpdate
                 return GenreItemOutcome.OtherGenres;
             }
 
-            Save(item, newGenres);
+            Save(item, newGenres, nfoDate);
             ItemChanged = true;
             outcome = GenreItemOutcome.Changed;
         }
@@ -195,26 +198,39 @@ internal sealed class GenreItemUpdate
     {
         foreach (var id in _libraryManager.GetLocalAlternateVersionIds(movie).ToList())
         {
-            if (_libraryManager.GetItemById(id) is not Video version || SameGenres(version.Genres, newGenres))
+            if (_libraryManager.GetItemById(id) is not Video version)
+            {
+                continue;
+            }
+
+            var nfoDate = File.GetLastWriteTimeUtc(Path.ChangeExtension(version.Path, ".nfo"));
+            if (SameGenres(version.Genres, newGenres))
             {
                 continue;
             }
 
             if (IsLocked(version)
-                || IsNewer(Path.ChangeExtension(version.Path, ".nfo"), version)
+                || IsNewer(nfoDate, version.DateLastSaved)
                 || !SameGenres(version.Genres, oldGenres))
             {
                 VersionsLeft++;
                 continue;
             }
 
-            Save(version, newGenres);
+            Save(version, newGenres, nfoDate);
             VersionsChanged++;
         }
     }
 
-    private void Save(BaseItem item, IReadOnlyCollection<string> genres)
+    private void Save(BaseItem item, IReadOnlyCollection<string> genres, DateTime nfoDate)
     {
+        // Saving sets DateLastSaved to the clock. When the clock was set back since the last save,
+        // that can be before the NFO's date, and the next scan would read the NFO again.
+        if (IsNewer(nfoDate, DateTime.UtcNow))
+        {
+            throw new InvalidOperationException("The date of the NFO is in the future.");
+        }
+
         if (_dryRun)
         {
             return;

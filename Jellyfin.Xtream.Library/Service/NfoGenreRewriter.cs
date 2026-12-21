@@ -368,8 +368,7 @@ public static class NfoGenreRewriter
                         return;
                     }
 
-                    File.SetLastWriteTimeUtc(tempPath, File.GetLastWriteTimeUtc(path));
-                    CopyUnixFileMode(path, tempPath);
+                    CopyDateAndMode(path, tempPath);
                     beforeMove?.Invoke();
                     cancellationToken.ThrowIfCancellationRequested();
                     if (updateItem is not null)
@@ -384,6 +383,9 @@ public static class NfoGenreRewriter
                         {
                             return;
                         }
+
+                        // Again, because they can have changed during the save.
+                        CopyDateAndMode(path, tempPath);
                     }
 
                     File.Move(tempPath, path, overwrite: true);
@@ -408,6 +410,12 @@ public static class NfoGenreRewriter
             TryDelete(tempPath);
             throw;
         }
+    }
+
+    private static void CopyDateAndMode(string from, string to)
+    {
+        File.SetLastWriteTimeUtc(to, File.GetLastWriteTimeUtc(from));
+        CopyUnixFileMode(from, to);
     }
 
     private static bool HoldsStill(string path, byte[] original)

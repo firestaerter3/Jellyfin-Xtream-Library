@@ -266,7 +266,7 @@ What happens to an item in Jellyfin:
 - **Genres that differ from its NFO**: left as they are and listed, because you may have edited them.
   The plugin cannot tell an edit from an old value; change them in Jellyfin if you want the NFO's.
 - **A movie with several versions**: each version is saved on its own, and only its genres change. A
-  version that is locked or has other genres is left; it gets the movie's genres when Jellyfin next
+  version that is locked, has other genres or has a newer NFO is left; it gets the movie's genres when Jellyfin next
   saves the movie.
 - **An NFO that is newer than the item**: left to the next library scan, which reads that NFO anyway.
 - **Not in Jellyfin yet, or an NFO Jellyfin does not read** (its name differs from the STRM file's):
@@ -278,7 +278,7 @@ What happens to an item in Jellyfin:
 If an item cannot be saved, its NFO is left alone too, the page reports an error, and the next run
 tries it again. A run that was cut short is finished by the next one. On a large library a run can
 take several minutes; when the page or a reverse proxy closes the connection, it stops between two
-files. An edit made in Jellyfin at the very moment the same item is being saved can be lost.
+files. If that keeps happening before it is done, open Jellyfin without the reverse proxy. An edit made in Jellyfin at the very moment the same item is being saved can be lost.
 
 ### Live TV Setup
 

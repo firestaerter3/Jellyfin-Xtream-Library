@@ -61,7 +61,7 @@ test('items in Jellyfin are reported: changed, other versions, left alone and fa
     });
     assert.strictEqual(line, 'NFO files: scanned 9, changed 8, unchanged 1, stopped because a library scan started. '
         + 'Items in Jellyfin: changed 5, changed 2 other movie version(s), left alone (has other genres, maybe edited by hand) 1, '
-        + 'left alone (SomethingNew) 4, left alone (other movie versions, locked or with other genres) 1, FAILED 3.');
+        + 'left alone (SomethingNew) 4, left alone (other movie versions: locked, other genres or a newer NFO) 1, FAILED 3.');
 });
 
 test('a failure is never shown as a success', () => {
@@ -72,6 +72,13 @@ test('a failure is never shown as a success', () => {
     assert.match(failedItem, /Not everything worked/);
     assert.match(failedItem, /Failed in Jellyfin:<br>Movies\/&lt;A&gt;\.nfo/);
     assert.match(config.genreRewriteHtml({ Changed: 5, Skipped: { SkippedIoError: 1 } }), /color: red/);
+
+    assert.match(config.genreRewriteHtml({ FolderProblems: { Unreadable: 1 } }), /color: red/);
+
+    const missing = config.genreRewriteHtml({ Scanned: 0, FolderProblems: { Missing: 2 } });
+    assert.match(missing, /color: orange/);
+    assert.match(missing, /Not all library folders were looked at/);
+    assert.doesNotMatch(missing, /color: green/);
 
     const good = config.genreRewriteHtml({ Changed: 1, ItemsChanged: 1, Skipped: { SkippedNotOurs: 1 }, ChangedFiles: ['Movies/A.nfo'] });
     assert.match(good, /color: green/);
