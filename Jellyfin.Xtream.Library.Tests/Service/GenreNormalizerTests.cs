@@ -228,6 +228,14 @@ public class GenreNormalizerTests : IDisposable
     }
 
     [Fact]
+    public void SymbolOnlyNames_AreKeptAndCanBeMapped()
+    {
+        GenreNormalizer.Create("en", "Favorites=\u2b50\n\u2605=Drama", false)!
+            .Normalize("Favorites, \u2605, \u266b, \u266b")
+            .Should().Equal("\u2b50", "Drama", "\u266b");
+    }
+
+    [Fact]
     public void CustomMappings_IgnoreCommentsAndLinesWithoutEquals_LaterLineWins()
     {
         var map = GenreNormalizer.ParseCustomMappings("# a=b\r\nno equals\n=Orphan\nX=First\nx=Second\r\n");
@@ -249,6 +257,16 @@ public class GenreNormalizerTests : IDisposable
     public void GenresFor_OmitOn_WithoutTmdbId_KeepsGenres()
     {
         GenreNormalizer.Create("en", null, true)!.GenresFor("Drama, Komödie", null).Should().Equal("Drama", "Comedy");
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    public void GenresFor_OmitOn_WithUnusableTmdbId_KeepsGenres(int tmdbId)
+    {
+        // Some providers send 0 for "no TMDb id"; Jellyfin cannot look that up, so the
+        // provider's genres are the only ones the item would get.
+        GenreNormalizer.Create("en", null, true)!.GenresFor("Drama, Komödie", tmdbId).Should().Equal("Drama", "Comedy");
     }
 
     [Fact]

@@ -162,7 +162,9 @@ public sealed class GenreNormalizer
     /// <returns>Genre names in the provider's order, without duplicates.</returns>
     public IReadOnlyList<string> GenresFor(string? genre, int? tmdbId)
     {
-        if (OmitWhenTmdbIdKnown && tmdbId.HasValue)
+        // The same rule the sync uses for a provider id: 0 and below mean "no id", and Jellyfin
+        // cannot look anything up with them, so the provider's genres are kept.
+        if (OmitWhenTmdbIdKnown && tmdbId.HasValue && StrmSyncService.IsUsableMetadataId(tmdbId.Value))
         {
             return Array.Empty<string>();
         }
@@ -194,8 +196,7 @@ public sealed class GenreNormalizer
 
             foreach (var name in Map(value))
             {
-                string key = Fold(name);
-                if (key.Length > 0 && seen.Add(key))
+                if (seen.Add(MatchKey(name)))
                 {
                     result.Add(name);
                 }
@@ -232,6 +233,19 @@ public sealed class GenreNormalizer
     }
 
     /// <summary>
+    /// The key a name is matched and deduplicated on: <see cref="Fold"/>, or for a name with no
+    /// letters or digits at all (a symbol or emoji) the trimmed name itself, so such a name is kept
+    /// and can be mapped rather than being lost.
+    /// </summary>
+    /// <param name="value">Genre name.</param>
+    /// <returns>The key; empty only for an empty or blank name.</returns>
+    internal static string MatchKey(string value)
+    {
+        string folded = Fold(value);
+        return folded.Length > 0 ? folded : value.Trim().ToLowerInvariant();
+    }
+
+    /// <summary>
     /// Parses custom mappings: one <c>name=target</c> per line. The target may list several genres
     /// separated by commas, and an empty target drops the name. Lines without <c>=</c> and lines
     /// starting with <c>#</c> are ignored. A later line for the same name wins.
@@ -260,7 +274,7 @@ public sealed class GenreNormalizer
                 continue;
             }
 
-            string key = Fold(line[..eq]);
+            string key = MatchKey(line[..eq]);
             if (key.Length == 0)
             {
                 continue;
@@ -299,7 +313,7 @@ public sealed class GenreNormalizer
 
     private string[] Map(string value)
     {
-        string key = Fold(value);
+        string key = MatchKey(value);
         if (_custom.TryGetValue(key, out var targets))
         {
             return targets;
