@@ -2432,6 +2432,11 @@ var XtreamLibraryConfig = (function () {
         if (data.VersionsLeft) {
             items.push('left alone (other movie versions: locked, other genres or a newer NFO) ' + data.VersionsLeft);
         }
+        // Not "left alone": nothing had to change for these.
+        var noChange = data.ItemsNoChangeNeeded || {};
+        Object.keys(noChange).sort().forEach(function (reason) {
+            items.push('no change needed (' + (XtreamLibraryConfig.genreItemReasons[reason] || reason) + ') ' + noChange[reason]);
+        });
         if (data.ItemFailures) {
             items.push('FAILED ' + data.ItemFailures);
         }
@@ -2439,6 +2444,7 @@ var XtreamLibraryConfig = (function () {
     },
 
     genreItemReasons: {
+        AlreadyRight: 'already has the genres',
         Locked: 'locked in Jellyfin',
         WebImage: 'Jellyfin has not stored an image of it yet',
         WaitingForScan: 'NFO is newer, the next library scan reads it',

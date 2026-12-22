@@ -686,7 +686,7 @@ public class SyncController : ControllerBase
                 () => NfoGenreRewriter.Rewrite(paths, genres, scope, dryRun, limit, () => _syncService.IsSyncActive, _libraryManager, _logger, cancellationToken),
                 cancellationToken).ConfigureAwait(false);
             _logger.LogInformation(
-                "Genre rewrite finished: dryRun={DryRun}, scanned={Scanned}, changed={Changed}, unchanged={Unchanged}, skipped={Skipped}, items changed={ItemsChanged}, versions changed={VersionsChanged}, items left={ItemsLeft}, items failed={ItemFailures}",
+                "Genre rewrite finished: dryRun={DryRun}, scanned={Scanned}, changed={Changed}, unchanged={Unchanged}, skipped={Skipped}, items changed={ItemsChanged}, versions changed={VersionsChanged}, items left={ItemsLeft}, items without a needed change={ItemsNoChangeNeeded}, items failed={ItemFailures}",
                 result.DryRun,
                 result.Scanned,
                 result.Changed,
@@ -695,6 +695,7 @@ public class SyncController : ControllerBase
                 result.ItemsChanged,
                 result.VersionsChanged,
                 string.Join(", ", result.ItemsLeft.Select(kv => kv.Key + "=" + kv.Value)),
+                string.Join(", ", result.ItemsNoChangeNeeded.Select(kv => kv.Key + "=" + kv.Value)),
                 result.ItemFailures);
             return Ok(result);
         }

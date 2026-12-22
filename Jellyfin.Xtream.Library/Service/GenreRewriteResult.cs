@@ -49,11 +49,21 @@ public sealed class GenreRewriteResult
     /// <summary>Gets or sets the number of other versions of those movies whose genres were set (or would be).</summary>
     public int VersionsChanged { get; set; }
 
-    /// <summary>Gets or sets the number of other versions left alone: locked, with other genres, or with a newer NFO.</summary>
+    /// <summary>Gets or sets the number of other versions left alone: locked, with other genres, or with an NFO that is newer or whose date cannot be read.</summary>
     public int VersionsLeft { get; set; }
 
     /// <summary>Gets the number of items in Jellyfin that were left alone, per reason.</summary>
     public Dictionary<string, int> ItemsLeft { get; } = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// Gets the number of items for which nothing had to change, per state. These were not left out
+    /// of a change, so they are not in <see cref="ItemsLeft"/>. <c>AlreadyRight</c>: the item has the
+    /// genres. The other states are only counted here when the NFO needed no change: the item has
+    /// the genres and is locked (<c>Locked</c>) or has an image that is not stored yet
+    /// (<c>WebImage</c>), or no item reads the NFO (<c>NotInJellyfin</c>, <c>NfoNotRead</c>). An NFO
+    /// without genres is not compared with its item, so it is not counted.
+    /// </summary>
+    public Dictionary<string, int> ItemsNoChangeNeeded { get; } = new(StringComparer.Ordinal);
 
     /// <summary>
     /// Gets the first NFOs whose item has other genres than the NFO's old and new ones, relative
@@ -96,7 +106,6 @@ public sealed class GenreRewriteResult
         {
             case null:
             case GenreItemOutcome.Changed:
-            case GenreItemOutcome.AlreadyRight:
                 return;
             case GenreItemOutcome.Failed:
                 ItemFailures++;
@@ -108,7 +117,8 @@ public sealed class GenreRewriteResult
         }
 
         string reason = update.Outcome.Value.ToString();
-        ItemsLeft[reason] = ItemsLeft.TryGetValue(reason, out int n) ? n + 1 : 1;
+        var counts = update.NoChangeNeeded ? ItemsNoChangeNeeded : ItemsLeft;
+        counts[reason] = counts.TryGetValue(reason, out int n) ? n + 1 : 1;
     }
 
     internal static void AddFile(List<string> files, string file)
