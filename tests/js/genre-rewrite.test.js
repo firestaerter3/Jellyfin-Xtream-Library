@@ -61,7 +61,20 @@ test('items in Jellyfin are reported: changed, other versions, left alone and fa
     });
     assert.strictEqual(line, 'NFO files: scanned 9, changed 8, unchanged 1, stopped because a library scan started. '
         + 'Items in Jellyfin: changed 5, changed 2 other movie version(s), left alone (has other genres, maybe edited by hand) 1, '
-        + 'left alone (SomethingNew) 4, left alone (other movie versions: locked, other genres or a newer NFO) 1, FAILED 3.');
+        + 'left alone (SomethingNew) 4, left alone (other movie versions: locked, other genres, or an NFO that is newer or whose date cannot be read) 1, FAILED 3.');
+});
+
+test('items for which nothing had to change are reported apart from the items left alone', () => {
+    const config = loadConfig();
+    const data = {
+        Scanned: 7, Changed: 0, Unchanged: 7, Skipped: {}, ItemsLeft: { OtherGenres: 1 },
+        ItemsNoChangeNeeded: { WebImage: 1, AlreadyRight: 3, Locked: 1, SomethingNew: 1 },
+    };
+    assert.strictEqual(config.genreRewriteSummary(data), 'NFO files: scanned 7, changed 0, unchanged 7. '
+        + 'Items in Jellyfin: changed 0, left alone (has other genres, maybe edited by hand) 1, '
+        + 'no change needed (already has the genres) 3, no change needed (locked in Jellyfin) 1, '
+        + 'no change needed (SomethingNew) 1, no change needed (Jellyfin has not stored an image of it yet) 1.');
+    assert.match(config.genreRewriteHtml(data), /color: green/);
 });
 
 test('a failure is never shown as a success', () => {

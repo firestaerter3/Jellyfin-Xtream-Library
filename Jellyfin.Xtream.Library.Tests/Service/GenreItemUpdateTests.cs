@@ -11,6 +11,7 @@
 // You should have received a copy of the GNU General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
+using System.Collections;
 using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
@@ -725,6 +726,192 @@ public class GenreItemUpdateTests : IDisposable
         Genres(b).Should().Equal("Komödie");
     }
 
+    [Fact]
+    public async Task OnlyTheOrderDiffers_NothingChanges_AndItDoesNotCountTowardTheLimit()
+    {
+        // The first mapping puts Drama before Comedy, so the first two movies get the genres they
+        // already have, the other way around.
+        var genres = GenreNormalizer.Create(null, "Comedy=Drama, Comedy\nOther=Western", false)!;
+        var a = await WriteMovieAsync("Movie A (2001)", "Comedy, Drama");
+        var b = await WriteMovieAsync("Movie B (2002)", "Comedy / Drama");
+        var c = await WriteMovieAsync("Movie C (2003)", "Other");
+        AddMovie(a, "Comedy", "Drama");
+        AddMovie(b, "Drama", "Comedy");
+        var movieC = AddMovie(c, "Other");
+        var beforeA = await File.ReadAllBytesAsync(a);
+        var beforeB = await File.ReadAllBytesAsync(b);
+
+        var result = Run(limit: 1, genres: genres);
+
+        result.ChangedFiles.Should().Equal(Path.Combine("Movies", "Movie C (2003)", "Movie C (2003).nfo"));
+        result.Unchanged.Should().Be(2);
+        result.Skipped.Should().BeEmpty();
+        _saves.Select(s => s.Item).Should().Equal(movieC);
+        (await File.ReadAllBytesAsync(a)).Should().Equal(beforeA);
+        (await File.ReadAllBytesAsync(b)).Should().Equal(beforeB);
+
+        _saves.Clear();
+        var second = Run(genres: genres);
+        second.Scanned.Should().Be(3);
+        second.Unchanged.Should().Be(3);
+        second.Changed.Should().Be(0);
+        second.ItemsChanged.Should().Be(0);
+        _saves.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task UnchangedNfo_ItemsAreCountedPerState_ApartFromTheItemsLeftAlone()
+    {
+        var right = await WriteMovieAsync("Movie A (2001)", "Comedy");
+        var locked = await WriteMovieAsync("Movie B (2002)", "Comedy");
+        var webImage = await WriteMovieAsync("Movie C (2003)", "Comedy");
+        var webImageOnVersion = await WriteMovieAsync("Movie D (2004)", "Comedy");
+        var notRead = await WriteMovieAsync("Movie E (2005)", "Comedy");
+        await WriteMovieAsync("Movie F (2006)", "Comedy");
+        var other = await WriteMovieAsync("Movie G (2007)", "Comedy");
+        AddMovie(right, "Comedy");
+        AddMovie(locked, "Comedy").IsLocked = true;
+        AddMovie(webImage, "Comedy").ImageInfos = [Image("https://example.invalid/poster.jpg")];
+        AddVersion(AddMovie(webImageOnVersion, "Comedy"), "Movie D (2004) - 4K.strm", "Comedy").ImageInfos = [Image("https://example.invalid/poster.jpg")];
+        AddMovie(notRead, "Comedy");
+        await File.WriteAllTextAsync(Path.Combine(Path.GetDirectoryName(notRead)!, "movie.nfo"), "<movie></movie>");
+        AddMovie(other, "My genre");
+
+        var result = Run();
+
+        result.Unchanged.Should().Be(7);
+        result.ItemsNoChangeNeeded.Should().BeEquivalentTo(new Dictionary<string, int>
+        {
+            ["AlreadyRight"] = 1,
+            ["Locked"] = 1,
+            ["WebImage"] = 2,
+            ["NfoNotRead"] = 1,
+            ["NotInJellyfin"] = 1,
+        });
+        result.ItemsLeft.Should().BeEquivalentTo(new Dictionary<string, int> { ["OtherGenres"] = 1 });
+        result.ItemFailures.Should().Be(0);
+        _saves.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task SecondRun_ReportsNoChanges_AndCountsTheItemsAsRight()
+    {
+        var a = await WriteMovieAsync("Movie A (2001)", "Komödie, Azione");
+        var show = await WriteShowAsync("Show A (2010)", "Komödie");
+        AddVersion(AddMovie(a, "Komödie", "Azione"), "Movie A (2001) - 4K.strm", "Komödie", "Azione");
+        AddSeries(show, "Komödie");
+
+        var first = Run();
+        first.Changed.Should().Be(2);
+        first.ItemsChanged.Should().Be(2);
+        first.VersionsChanged.Should().Be(1);
+        first.ItemsNoChangeNeeded.Should().BeEmpty();
+        _saves.Clear();
+
+        var second = Run();
+
+        second.Changed.Should().Be(0);
+        second.ItemsChanged.Should().Be(0);
+        second.VersionsChanged.Should().Be(0);
+        second.VersionsLeft.Should().Be(0);
+        second.ItemsLeft.Should().BeEmpty();
+        second.ItemsNoChangeNeeded.Should().BeEquivalentTo(new Dictionary<string, int> { ["AlreadyRight"] = 2 });
+        _saves.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task VersionWhoseNfoDateCannotBeRead_IsLeft_AndTheMovieIsDone()
+    {
+        var nfo = await WriteMovieAsync("Movie A (2001)", "Komödie");
+        var movie = AddMovie(nfo, "Komödie");
+        var version = AddVersionWithoutReadableNfoDate(movie, "Komödie");
+
+        var dry = Run(dryRun: true);
+        var result = Run();
+
+        result.ItemFailures.Should().Be(0);
+        result.Skipped.Should().BeEmpty();
+        result.Changed.Should().Be(1);
+        result.ItemsChanged.Should().Be(1);
+        result.VersionsLeft.Should().Be(1);
+        result.Should().BeEquivalentTo(dry, options => options.Excluding(r => r.DryRun));
+        _saves.Select(s => s.Item).Should().Equal(movie);
+        version.Genres.Should().Equal("Komödie");
+        Genres(nfo).Should().Equal("Comedy");
+
+        var second = Run();
+        second.ItemFailures.Should().Be(0);
+        second.Changed.Should().Be(0);
+        second.VersionsLeft.Should().Be(1);
+        _saves.Should().ContainSingle();
+    }
+
+    [Fact]
+    public async Task VersionThatNeedsNoSave_ItsNfoDateIsNotRead()
+    {
+        var nfo = await WriteMovieAsync("Movie A (2001)", "Komödie");
+        AddVersionWithoutReadableNfoDate(AddMovie(nfo, "Komödie"), "Comedy");
+
+        var result = Run();
+
+        result.ItemFailures.Should().Be(0);
+        result.Changed.Should().Be(1);
+        result.VersionsLeft.Should().Be(0);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task LockedMovieWithAVersionThatCannotBeRead_IsLocked(bool wholeItem)
+    {
+        var nfo = await WriteMovieAsync("Movie A (2001)", "Komödie");
+        var movie = AddMovie(nfo, "Komödie");
+        movie.IsLocked = wholeItem;
+        movie.LockedFields = wholeItem ? [] : [MetadataField.Genres];
+        _items.Remove(AddVersion(movie, "Movie A (2001) - 4K.strm", "Komödie").Id);
+
+        var result = Run();
+
+        result.ItemFailures.Should().Be(0);
+        result.Skipped.Should().BeEquivalentTo(new Dictionary<string, int> { ["SkippedLockedItem"] = 1 });
+        result.ItemsLeft.Should().BeEquivalentTo(new Dictionary<string, int> { ["Locked"] = 1 });
+        _saves.Should().BeEmpty();
+        Genres(nfo).Should().Equal("Komödie");
+    }
+
+    [Theory]
+    [InlineData("movie")]
+    [InlineData("locked movie")]
+    [InlineData("version")]
+    public async Task Compare_GenresEditedToThoseOfTheNfoBetweenTwoReads_NothingIsSaved(string edited)
+    {
+        var nfo = await WriteMovieAsync("Movie A (2001)", "Comedy");
+        bool isVersion = edited == "version";
+        var movie = AddMovie(nfo, isVersion ? "Comedy" : "Komödie");
+        movie.IsLocked = edited == "locked movie";
+        var target = isVersion ? AddVersion(movie, "Movie A (2001) - 4K.strm", "Komödie") : movie;
+
+        // Each comparison reads the item's genres first and goes through the NFO's after that, so
+        // the edit lands after that read. The first comparison is the movie's, the second the version's.
+        int editDuring = isVersion ? 2 : 1;
+        var genres = new CallbackCollection(["Comedy"], pass =>
+        {
+            if (pass == editDuring)
+            {
+                target.Genres = ["Comedy"];
+            }
+        });
+        var update = new GenreItemUpdate(_library.Object, NullLogger.Instance, nfo, "movie", dryRun: false);
+
+        update.Compare(genres);
+
+        genres.Passes.Should().BeGreaterThanOrEqualTo(editDuring, "the edit was made");
+        _saves.Should().BeEmpty();
+        update.ItemChanged.Should().BeFalse();
+        update.VersionsChanged.Should().Be(0);
+        target.Genres.Should().Equal("Comedy");
+    }
+
     private static ItemImageInfo Image(string path) => new() { Path = path, Type = ImageType.Primary };
 
     private static Guid IdFor(string path, Type type) => new(SHA256.HashData(Encoding.UTF8.GetBytes(type.FullName + path)).AsSpan(0, 16));
@@ -752,6 +939,16 @@ public class GenreItemUpdateTests : IDisposable
         var version = Add(new Movie(), Path.Combine(Path.GetDirectoryName(movie.Path)!, strm), genres);
         version.SetPrimaryVersionId(movie.Id);
         _versions[movie.Id] = [version.Id];
+        return version;
+    }
+
+    // A name longer than the file system takes: asking for the date is then an error and not "no
+    // such file", also for root.
+    private Movie AddVersionWithoutReadableNfoDate(Movie movie, params string[] genres)
+    {
+        var version = AddVersion(movie, new string('a', 300) + ".strm", genres);
+        var readDate = () => File.GetLastWriteTimeUtc(Path.ChangeExtension(version.Path, ".nfo"));
+        readDate.Should().Throw<IOException>("the test needs a date that cannot be read");
         return version;
     }
 
@@ -787,5 +984,21 @@ public class GenreItemUpdateTests : IDisposable
         await NfoWriter.WriteShowNfoAsync(nfo, name, null, null, CancellationToken.None, genre: genre);
         File.SetLastWriteTimeUtc(nfo, NfoDate);
         return nfo;
+    }
+
+    /// <summary>Genres that call back each time someone goes through them.</summary>
+    private sealed class CallbackCollection(string[] genres, Action<int> onPass) : IReadOnlyCollection<string>
+    {
+        public int Passes { get; private set; }
+
+        public int Count => genres.Length;
+
+        public IEnumerator<string> GetEnumerator()
+        {
+            onPass(++Passes);
+            return ((IEnumerable<string>)genres).GetEnumerator();
+        }
+
+        IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
     }
 }

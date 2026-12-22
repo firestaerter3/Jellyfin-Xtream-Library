@@ -49,8 +49,8 @@ namespace Jellyfin.Xtream.Library.Service;
 /// <para>
 /// A file is only written when the new genres map to themselves under the same settings, so a
 /// second run with the same settings changes nothing. A file from which Jellyfin already reads
-/// the wanted genres is left alone, also when several of them share one element
-/// (<c>Comedy / Drama</c>).
+/// the wanted genres is left alone, also when they are in another order or several of them share
+/// one element (<c>Comedy / Drama</c>).
 /// </para>
 /// </summary>
 public static class NfoGenreRewriter
@@ -270,9 +270,9 @@ public static class NfoGenreRewriter
         var newGenres = genres.GenresFor(string.Join(",", oldGenres), tmdbId);
         var oldRead = AsJellyfinReads(oldGenres).ToList();
         var newRead = AsJellyfinReads(newGenres).ToList();
-        if (newRead.SequenceEqual(oldRead, StringComparer.Ordinal))
+        if (newRead.ToHashSet(StringComparer.Ordinal).SetEquals(oldRead))
         {
-            // Nothing to save, but report an item that has other genres.
+            // Nothing to save, but report the item, for one that has other genres.
             if (oldRead.Count > 0)
             {
                 item?.Compare(oldRead);
