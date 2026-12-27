@@ -136,6 +136,33 @@ public class XtreamTunerHostTests : IDisposable
     }
 
     [Fact]
+    public async Task GetChannels_GivesAPlaceholder_OnlyForLogosOnAServerThatNeverAnswers()
+    {
+        var config = Plugin.Instance.Configuration;
+        config.EnableLiveTv = true;
+        config.EnableNativeTuner = true;
+        var logos = new[] { "http://silent.test/a.png", "http://missing.test/b.png", "http://refused.test/c.png", "http://half.test/slow.png", "http://half.test/ok.png" };
+        _mockClient
+            .Setup(c => c.GetAllLiveStreamsAsync(It.IsAny<ConnectionInfo>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(logos.Select((logo, i) => new LiveStreamInfo { StreamId = i + 1, Num = i + 1, Name = $"Channel {i}", StreamIcon = logo }).ToList());
+        var handler = new LogoServers();
+        _mockHttpClientFactory.Setup(f => f.CreateClient(It.IsAny<string>())).Returns(() => new HttpClient(handler, false));
+        var tuner = new XtreamTunerHost(_liveTvService, _mockHttpClientFactory.Object, NullLogger<XtreamTunerHost>.Instance, TimeSpan.FromMilliseconds(300));
+
+        // Opening a channel after a restart loads the list this way; it must not ask logo servers.
+        var opening = await tuner.GetChannels(true, CancellationToken.None);
+        handler.Requests.Should().Be(0);
+        opening.Select(c => c.ImageUrl).Should().Equal(logos);
+
+        var refresh = await tuner.GetChannels(false, CancellationToken.None);
+        refresh.Select(c => c.ImageUrl).Should().Equal(
+            logos.Skip(1).Prepend("http://127.0.0.1:8096/XtreamLibrary/ChannelLogo/Placeholder.png"));
+
+        await tuner.GetChannels(false, CancellationToken.None);
+        handler.Requests.Should().Be(logos.Length, "an answer is kept for an hour");
+    }
+
+    [Fact]
     public async Task GetChannels_ReturnsMappedChannels_WhenEnabled()
     {
         var config = Plugin.Instance.Configuration;
@@ -1277,5 +1304,29 @@ public class XtreamTunerHostTests : IDisposable
         config.Providers.Add(new ProviderConfig { BaseUrl = "http://xtream.example.com", IsEnabled = true });
 
         XtreamTunerHost.BuildProxyStreamUrl(config, new LiveStreamInfo { StreamId = 100 }).Should().BeNull();
+    }
+
+    private sealed class LogoServers : HttpMessageHandler
+    {
+        private int _requests;
+
+        public int Requests => _requests;
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Interlocked.Increment(ref _requests);
+            var url = request.RequestUri!.ToString();
+            if (url.Contains("silent", StringComparison.Ordinal) || url.Contains("slow", StringComparison.Ordinal))
+            {
+                await Task.Delay(Timeout.Infinite, cancellationToken);
+            }
+
+            if (url.Contains("refused", StringComparison.Ordinal))
+            {
+                throw new HttpRequestException("Connection refused");
+            }
+
+            return new HttpResponseMessage(url.Contains("missing", StringComparison.Ordinal) ? System.Net.HttpStatusCode.NotFound : System.Net.HttpStatusCode.OK);
+        }
     }
 }

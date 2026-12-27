@@ -123,6 +123,16 @@ public class LiveTvService : IDisposable
         => ChannelLogoResolver.ResolveDisplayUrl(streamIcon, streamId, GetServerBaseUrl());
 
     /// <summary>
+    /// Gets the URL of the logo for channels whose own logo cannot be fetched.
+    /// </summary>
+    /// <returns>The URL, or null if the server's own address is unknown.</returns>
+    public string? GetPlaceholderLogoUrl()
+    {
+        var baseUrl = GetServerBaseUrl();
+        return string.IsNullOrEmpty(baseUrl) ? null : $"{baseUrl.TrimEnd('/')}/{ChannelLogoResolver.PlaceholderRoute}";
+    }
+
+    /// <summary>
     /// Gets the M3U playlist for Live TV channels.
     /// </summary>
     /// <param name="cancellationToken">Cancellation token.</param>

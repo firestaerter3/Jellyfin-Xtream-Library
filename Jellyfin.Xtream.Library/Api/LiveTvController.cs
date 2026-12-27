@@ -354,6 +354,16 @@ public class LiveTvController : ControllerBase
         return PhysicalFile(path, contentType);
     }
 
+    /// <summary>
+    /// Serves the logo for channels whose own logo server does not answer.
+    /// </summary>
+    /// <returns>The image.</returns>
+    [HttpGet("ChannelLogo/Placeholder.png")]
+    [AllowAnonymous]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    public IActionResult GetPlaceholderLogo()
+        => File(typeof(Plugin).Assembly.GetManifestResourceStream("Jellyfin.Xtream.Library.Resources.no-logo.png")!, "image/png");
+
     private static string GetImageContentType(string path)
     {
         var ext = System.IO.Path.GetExtension(path).ToLowerInvariant();

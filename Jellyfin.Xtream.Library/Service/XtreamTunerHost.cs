@@ -53,6 +53,7 @@ public class XtreamTunerHost : ITunerHost
     private readonly LiveTvService _liveTvService;
     private readonly IHttpClientFactory _httpClientFactory;
     private readonly ILogger<XtreamTunerHost> _logger;
+    private readonly LogoServerChecker _logoServers;
     private volatile Dictionary<string, string> _channelNumberToChannelId = new();
     private volatile Dictionary<string, StreamStatsInfo> _streamStats = new();
     private volatile Dictionary<string, string> _dispatcharrUuids = new();
@@ -71,10 +72,27 @@ public class XtreamTunerHost : ITunerHost
         LiveTvService liveTvService,
         IHttpClientFactory httpClientFactory,
         ILogger<XtreamTunerHost> logger)
+        : this(liveTvService, httpClientFactory, logger, null)
+    {
+    }
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="XtreamTunerHost"/> class.
+    /// </summary>
+    /// <param name="liveTvService">The Live TV service for channel data.</param>
+    /// <param name="httpClientFactory">The HTTP client factory.</param>
+    /// <param name="logger">The logger instance.</param>
+    /// <param name="logoAnswerTimeout">How long a logo server gets to answer. Null for the default.</param>
+    internal XtreamTunerHost(
+        LiveTvService liveTvService,
+        IHttpClientFactory httpClientFactory,
+        ILogger<XtreamTunerHost> logger,
+        TimeSpan? logoAnswerTimeout)
     {
         _liveTvService = liveTvService;
         _httpClientFactory = httpClientFactory;
         _logger = logger;
+        _logoServers = new LogoServerChecker(httpClientFactory, logger, logoAnswerTimeout);
     }
 
     /// <inheritdoc />
@@ -119,6 +137,13 @@ public class XtreamTunerHost : ITunerHost
         {
             _logger.LogWarning(
                 "Tag channels with their category is on, but the category list could not be read (fetch failed, or more than one Live TV provider); channels get only their override tags this refresh");
+        }
+
+        // Refresh Guide always asks for a fresh list. Opening a channel does not, and must not wait
+        // for logo servers.
+        if (!enableCache)
+        {
+            await _logoServers.CheckAsync(channels.Select(c => c.StreamIcon), cancellationToken).ConfigureAwait(false);
         }
 
         int stride = ChannelNumbering.ComputeStride(channels);
@@ -171,7 +196,10 @@ public class XtreamTunerHost : ITunerHost
                 Id = channelId,
                 Name = cleanName,
                 Number = channelNumber,
-                ImageUrl = _liveTvService.ResolveChannelLogoUrl(channel.StreamIcon, channel.StreamId),
+                // Not null for a silent server: Jellyfin would then keep, and ask for, the old URL.
+                ImageUrl = _logoServers.IsOnSilentServer(channel.StreamIcon)
+                    ? _liveTvService.GetPlaceholderLogoUrl()
+                    : _liveTvService.ResolveChannelLogoUrl(channel.StreamIcon, channel.StreamId),
                 // GitHub #112. Jellyfin keeps radio in its own section, so a station filed as TV
                 // is not just mislabelled, it is in the wrong list entirely.
                 ChannelType = LiveStreamKind.IsRadio(channel.StreamType) ? ChannelType.Radio : ChannelType.TV,
