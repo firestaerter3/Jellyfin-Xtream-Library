@@ -1,0 +1,180 @@
+// Copyright (C) 2024  Roland Breitschaft
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU General Public License for more details.
+// You should have received a copy of the GNU General Public License
+// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using System.Text;
+using System.Xml.Linq;
+
+namespace Jellyfin.Xtream.Library.Service;
+
+/// <summary>
+/// Adds the category names Jellyfin sorts programmes by.
+/// <para>
+/// Jellyfin fills the Movies, Sports, Kids and News sections of its Programs tab, and colours the
+/// guide, by comparing a programme's categories with a fixed list of English words. A guide in
+/// another language says "Film" or "Jeunesse", matches nothing, and leaves those sections empty.
+/// The provider's own categories stay; the English one is added after them.
+/// </para>
+/// </summary>
+internal static class GuideCategoryMapper
+{
+    internal const string Movie = "Movie";
+    internal const string Sports = "Sports";
+    internal const string Kids = "Kids";
+    internal const string News = "News";
+
+    // Used by French guides for arts and society programmes, not for the news.
+    private const string CultureInfos = "culture infos";
+
+    // Only as the first word: "Film d'action" is a film, "Magazine du cinéma" is not.
+    private static readonly HashSet<string> _movieWords = new(StringComparer.Ordinal)
+    {
+        "film", "films", "movie", "movies", "telefilm", "cinema", "spielfilm", "fernsehfilm", "speelfilm", "pelicula", "peliculas",
+    };
+
+    // A programme that is also one of these is about films rather than being one.
+    private static readonly HashSet<string> _notMovieWords = new(StringComparer.Ordinal)
+    {
+        "magazine", "mag", "documentaire", "documentary", "doc", "serie", "series", "emission", "dokumentation", "documental",
+    };
+
+    private static readonly HashSet<string> _sportsWords = new(StringComparer.Ordinal)
+    {
+        "sport", "sports", "sportif", "sportive", "sportifs", "sportives", "multisports", "deporte", "deportes",
+        "football", "futbol", "fussball", "voetbal", "calcio", "rugby", "tennis", "basket", "basketball", "handball",
+        "volleyball", "cyclisme", "automobilisme", "motocyclisme", "athletisme", "equitation", "natation", "boxe", "golf",
+    };
+
+    private static readonly HashSet<string> _kidsWords = new(StringComparer.Ordinal)
+    {
+        "jeunesse", "enfant", "enfants", "kids", "children", "childrens", "kinder", "kinderprogramm", "jeugd", "kinderen",
+        "infantil", "bambini", "cartoon", "cartoons",
+    };
+
+    private static readonly HashSet<string> _newsWords = new(StringComparer.Ordinal)
+    {
+        "news", "journal", "information", "informations", "info", "infos", "actualite", "actualites",
+        "nachrichten", "nieuws", "noticias", "notizie", "telegiornale",
+    };
+
+    /// <summary>
+    /// Adds the categories Jellyfin recognises to a programme, after its own.
+    /// </summary>
+    /// <param name="programme">The programme element, changed in place.</param>
+    internal static void AddJellyfinCategories(XElement programme)
+    {
+        var categories = programme.Elements("category").ToList();
+        if (categories.Count == 0)
+        {
+            return;
+        }
+
+        // Jellyfin drops the episode number of anything it takes for a film.
+        bool isEpisode = programme.Elements("episode-num").Any();
+        var names = categories.Select(c => c.Value).ToList();
+        var matches = Classify(names, isEpisode);
+
+        // Jellyfin reads the categories of one language only, so the added name has to carry the
+        // language of the ones it stands next to. Marked as English it would be ignored.
+        foreach (var language in categories.GroupBy(c => c.Attribute("lang")?.Value))
+        {
+            var last = language.Last();
+            foreach (var match in matches)
+            {
+                if (language.Any(c => string.Equals(c.Value.Trim(), match, StringComparison.OrdinalIgnoreCase)))
+                {
+                    continue;
+                }
+
+                var added = new XElement("category", match);
+                added.SetAttributeValue("lang", language.Key);
+                last.AddAfterSelf(added);
+                last = added;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Works out which of Jellyfin's sections a programme belongs in.
+    /// </summary>
+    /// <param name="categories">The programme's own categories.</param>
+    /// <param name="isEpisode">Whether the programme carries an episode number.</param>
+    /// <returns>The matching section names.</returns>
+    internal static IReadOnlyList<string> Classify(IEnumerable<string> categories, bool isEpisode)
+    {
+        bool movie = false, notMovie = isEpisode, sports = false, kids = false, news = false;
+        foreach (var category in categories)
+        {
+            var name = Normalize(category);
+            var words = name.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            if (words.Length == 0)
+            {
+                continue;
+            }
+
+            // Adult programmes are not put forward in any section.
+            if (words.Any(w => w.StartsWith("porno", StringComparison.Ordinal) || w.StartsWith("eroti", StringComparison.Ordinal)))
+            {
+                return Array.Empty<string>();
+            }
+
+            movie |= _movieWords.Contains(words[0]);
+            notMovie |= _notMovieWords.Contains(words[0]);
+            sports |= words.Any(_sportsWords.Contains);
+            kids |= words.Any(_kidsWords.Contains) || name.Contains("dessin anime", StringComparison.Ordinal);
+            news |= name != CultureInfos && words.Any(_newsWords.Contains);
+        }
+
+        var result = new List<string>();
+        if (movie && !notMovie)
+        {
+            result.Add(Movie);
+        }
+
+        if (sports)
+        {
+            result.Add(Sports);
+        }
+
+        if (kids)
+        {
+            result.Add(Kids);
+        }
+
+        if (news)
+        {
+            result.Add(News);
+        }
+
+        return result;
+    }
+
+    /// <summary>Lower case, without accents, every other character than a letter or digit a space.</summary>
+    private static string Normalize(string value)
+    {
+        var sb = new StringBuilder(value.Length);
+        foreach (var c in value.Normalize(NormalizationForm.FormD))
+        {
+            if (CharUnicodeInfo.GetUnicodeCategory(c) == UnicodeCategory.NonSpacingMark)
+            {
+                continue;
+            }
+
+            sb.Append(char.IsLetterOrDigit(c) ? char.ToLowerInvariant(c) : ' ');
+        }
+
+        return string.Join(' ', sb.ToString().Split(' ', StringSplitOptions.RemoveEmptyEntries));
+    }
+}

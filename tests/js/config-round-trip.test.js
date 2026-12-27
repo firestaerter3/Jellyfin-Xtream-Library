@@ -101,6 +101,7 @@ function fixture() {
         LiveTvCategoryAsTag: true,
         LiveTvTreatAsLocal: true,
         IncludeProgramImages: false,
+        MapGuideCategories: false,
         ChannelRemoveTerms: 'HD\nFHD',
         ChannelOverrides: '123=Name',
         LiveTvEndpointAllowedIps: '127.0.0.1\n::1',

@@ -144,6 +144,25 @@ public sealed class XmltvPassthroughTests : IDisposable
         }
     }
 
+    [Theory]
+    [InlineData(true, new[] { "Film", "Movie" })]
+    [InlineData(false, new[] { "Film" })]
+    public async Task JellyfinCategoriesFollowTheSetting(bool map, string[] expected)
+    {
+        Plugin.Instance.Configuration.MapGuideCategories = map;
+        var t = DateTimeOffset.UtcNow.AddMinutes(-10);
+        _client
+            .Setup(c => c.GetAllLiveStreamsAsync(It.IsAny<ConnectionInfo>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<LiveStreamInfo> { new() { StreamId = 1, Num = 1, Name = "Arte", EpgChannelId = "1" } });
+        _client
+            .Setup(c => c.GetXmltvAsync(It.IsAny<ConnectionInfo>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync($"<tv><programme start=\"{XmltvTime(t)}\" stop=\"{XmltvTime(t.AddMinutes(90))}\" channel=\"1\"><title>Metropolis</title><category lang=\"fr\">Film</category></programme></tv>");
+
+        var xml = await _liveTvService.GetXmltvEpgAsync(CancellationToken.None);
+
+        XDocument.Parse(xml).Descendants("category").Select(c => c.Value).Should().Equal(expected);
+    }
+
     [Fact]
     public async Task AProgrammeWithoutAReadableStartIsNotTreatedAsADuplicate()
     {

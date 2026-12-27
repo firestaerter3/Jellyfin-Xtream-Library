@@ -1653,6 +1653,11 @@ public class LiveTvService : IDisposable
                 }
 
                 element.SetAttributeValue("channel", ourId);
+                if (config.MapGuideCategories)
+                {
+                    GuideCategoryMapper.AddJellyfinCategories(element);
+                }
+
                 if (!config.IncludeProgramImages)
                 {
                     // Jellyfin keeps a copy of a programme image per programme under
