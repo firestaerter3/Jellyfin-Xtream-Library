@@ -426,6 +426,19 @@ Trigger manually from **Dashboard → Scheduled Tasks**.
 4. Go to Dashboard → Live TV and check that the tuner is detected
 5. Refresh the Live TV cache from plugin settings
 
+### When a Live TV provider is down
+
+Channels of your other tuners and other providers keep working. A provider that fails keeps its last
+known channels until it answers again, for up to 7 days, also after a Jellyfin restart. Under **Live TV tuning**:
+
+- **Keep Last Guide (hours)**: keep the last complete guide while the provider's is unavailable
+  (default 24, 0 = off). It is held in memory, so it does not survive a Jellyfin restart. With
+  several providers, the guide of all of them stays as it was for that time.
+- **Channel List Wait (seconds)**: how long opening a channel waits for the channel list after a
+  restart (default 30). The list keeps loading after that.
+- **Pause After a Failure (seconds)**: how long opening a channel leaves the provider alone after
+  the list failed to load (default 60, 0 = off).
+
 ## Security Note: Credentials in STRM Files and Live TV URLs
 
 The Xtream Codes protocol requires the username and password to appear directly in every stream

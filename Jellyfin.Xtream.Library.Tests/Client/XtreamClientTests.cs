@@ -441,4 +441,39 @@ public class XtreamClientTests : IDisposable
             };
         }
     }
+
+    [Fact]
+    public async Task ListRequest_AnsweredWithAccountInfo_SaysSoWithoutCredentials()
+    {
+        const string AccountJson = "{\"user_info\":{\"username\":\"myuser\",\"password\":\"mypass\",\"auth\":1,\"status\":\"Expired\"},\"server_info\":{}}";
+        using var http = new HttpClient(new AccountInfoHandler(AccountJson));
+        var client = new XtreamClient(http, _mockLogger.Object);
+        client.UpdateUserAgent(null); // otherwise read from the plugin, which this test does not start
+
+        var act = () => client.GetAllLiveStreamsAsync(new ConnectionInfo("http://test.example.com", "myuser", "mypass"), CancellationToken.None);
+
+        var error = (await act.Should().ThrowAsync<Newtonsoft.Json.JsonException>()).Which;
+        error.Message.Should().Contain("account information instead of a list").And.Contain("Expired");
+        error.Message.Should().NotContain("myuser").And.NotContain("mypass");
+    }
+
+    [Fact]
+    public async Task ListRequest_AccountStatusThatIsAnObject_IsNotQuoted()
+    {
+        const string AccountJson = "{\"user_info\":{\"status\":{\"password\":\"mypass\"}}}";
+        using var http = new HttpClient(new AccountInfoHandler(AccountJson));
+        var client = new XtreamClient(http, _mockLogger.Object);
+        client.UpdateUserAgent(null);
+
+        var act = () => client.GetAllLiveStreamsAsync(new ConnectionInfo("http://test.example.com", "u", "p"), CancellationToken.None);
+
+        (await act.Should().ThrowAsync<Newtonsoft.Json.JsonException>()).Which.Message
+            .Should().Contain("unknown").And.NotContain("mypass");
+    }
+
+    private sealed class AccountInfoHandler(string body) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new StringContent(body) });
+    }
 }

@@ -260,6 +260,24 @@ public class PluginConfiguration : BasePluginConfiguration
     public int EpgCacheMinutes { get; set; } = 30;
 
     /// <summary>
+    /// Gets or sets for how many hours the last complete guide is kept while the provider's guide
+    /// is unavailable. 0 turns this off.
+    /// </summary>
+    public int EpgKeepLastHours { get; set; } = 24;
+
+    /// <summary>
+    /// Gets or sets how many seconds opening a channel waits for the channel list. The load goes
+    /// on after that, so a large catalogue is ready for the next attempt.
+    /// </summary>
+    public int LiveTvLoadWaitSeconds { get; set; } = 30;
+
+    /// <summary>
+    /// Gets or sets how many seconds opening a channel leaves the provider alone after the channel
+    /// list failed to load. 0 asks again every time.
+    /// </summary>
+    public int LiveTvFailureCooldownSeconds { get; set; } = 60;
+
+    /// <summary>
     /// Gets or sets the number of days of EPG data to fetch.
     /// </summary>
     public int EpgDaysToFetch { get; set; } = 2;
@@ -628,6 +646,9 @@ public class PluginConfiguration : BasePluginConfiguration
         EpgParallelism = Math.Clamp(EpgParallelism, 1, 20);
         M3UCacheMinutes = Math.Max(M3UCacheMinutes, 1);
         EpgCacheMinutes = Math.Max(EpgCacheMinutes, 1);
+        EpgKeepLastHours = Math.Clamp(EpgKeepLastHours, 0, 168);
+        LiveTvLoadWaitSeconds = Math.Clamp(LiveTvLoadWaitSeconds, 5, 300);
+        LiveTvFailureCooldownSeconds = Math.Clamp(LiveTvFailureCooldownSeconds, 0, 3600);
         EpgDaysToFetch = Math.Clamp(EpgDaysToFetch, 1, 14);
         CatchupDays = Math.Clamp(CatchupDays, 1, 30);
         CatchupTimeShiftMinutes = Math.Clamp(CatchupTimeShiftMinutes, -720, 720);
