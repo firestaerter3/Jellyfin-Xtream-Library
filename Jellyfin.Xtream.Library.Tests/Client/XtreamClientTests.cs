@@ -457,6 +457,20 @@ public class XtreamClientTests : IDisposable
         error.Message.Should().NotContain("myuser").And.NotContain("mypass");
     }
 
+    [Fact]
+    public async Task ListRequest_AccountStatusThatIsAnObject_IsNotQuoted()
+    {
+        const string AccountJson = "{\"user_info\":{\"status\":{\"password\":\"mypass\"}}}";
+        using var http = new HttpClient(new AccountInfoHandler(AccountJson));
+        var client = new XtreamClient(http, _mockLogger.Object);
+        client.UpdateUserAgent(null);
+
+        var act = () => client.GetAllLiveStreamsAsync(new ConnectionInfo("http://test.example.com", "u", "p"), CancellationToken.None);
+
+        (await act.Should().ThrowAsync<Newtonsoft.Json.JsonException>()).Which.Message
+            .Should().Contain("unknown").And.NotContain("mypass");
+    }
+
     private sealed class AccountInfoHandler(string body) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>

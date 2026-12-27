@@ -1518,6 +1518,94 @@ public class XtreamTunerHostTests : IDisposable
     }
 
     [Fact]
+    public async Task Epg_OneProvidersGuideMissing_KeepsTheFullerGuide()
+    {
+        // Both list their channels, but one answers without a guide: that is not a complete guide.
+        SetupGuide();
+        SetupSecondProvider();
+        var full = await _liveTvService.GetXmltvEpgAsync(CancellationToken.None);
+        full.Should().Contain("channel=\"xtream_1_100\"").And.Contain("channel=\"xtream_100\"");
+        _mockClient
+            .Setup(c => c.GetXmltvAsync(It.Is<ConnectionInfo>(i => i.BaseUrl == "http://second.example.com"), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((string?)null);
+        _liveTvService.InvalidateCache();
+
+        (await _liveTvService.GetXmltvEpgAsync(CancellationToken.None)).Should().Be(full);
+    }
+
+    [Fact]
+    public async Task Epg_AProviderThatNeverHadAGuide_DoesNotHoldTheOthersBack()
+    {
+        SetupGuide();
+        SetupSecondProvider();
+        _mockClient
+            .Setup(c => c.GetXmltvAsync(It.Is<ConnectionInfo>(i => i.BaseUrl == "http://second.example.com"), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((string?)null);
+        await _liveTvService.GetXmltvEpgAsync(CancellationToken.None);
+        var start = DateTime.UtcNow.AddHours(1);
+        _mockClient
+            .Setup(c => c.GetXmltvAsync(It.Is<ConnectionInfo>(i => i.BaseUrl != "http://second.example.com"), It.IsAny<CancellationToken>()))
+            .ReturnsAsync($"<tv><programme start=\"{start:yyyyMMddHHmmss} +0000\" stop=\"{start.AddHours(1):yyyyMMddHHmmss} +0000\" channel=\"one\"><title>Newer</title></programme></tv>");
+        _liveTvService.InvalidateCache();
+
+        (await _liveTvService.GetXmltvEpgAsync(CancellationToken.None)).Should().Contain("Newer");
+    }
+
+    [Fact]
+    public async Task Epg_AfterARestartWithOneProviderDown_IsAnErrorRatherThanHalfAGuide()
+    {
+        SetupGuide();
+        SetupSecondProvider();
+        await _tunerHost.GetChannels(false, CancellationToken.None);
+        SetupFailingProvider("http://second.example.com");
+        var paths = new Mock<IServerApplicationPaths>();
+        paths.Setup(p => p.DataPath).Returns(Path.Combine(Path.GetTempPath(), "claude", "test-tuner-config"));
+        using var restarted = new LiveTvService(_mockClient.Object, new Mock<IDispatcharrClient>().Object, paths.Object, new Mock<IServerApplicationHost>().Object, NullLogger<LiveTvService>.Instance);
+
+        var guide = () => restarted.GetXmltvEpgAsync(CancellationToken.None);
+        await guide.Should().ThrowAsync<HttpRequestException>();
+
+        // Without a time to keep guides for, the provider that works gets its guide at once.
+        Plugin.Instance.Configuration.EpgKeepLastHours = 0;
+        (await restarted.GetXmltvEpgAsync(CancellationToken.None)).Should().Contain("Evening News");
+    }
+
+    [Fact]
+    public async Task GetChannels_ProviderDownAfterACategoryWasDeselected_LeavesThatCategoryOut()
+    {
+        SetupGuide();
+        _mockClient
+            .Setup(c => c.GetAllLiveStreamsAsync(It.IsAny<ConnectionInfo>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(() => new List<LiveStreamInfo>
+            {
+                new() { StreamId = 100, Name = "One", Num = 1, CategoryId = 1 },
+                new() { StreamId = 200, Name = "Two", Num = 2, CategoryId = 2 },
+                new() { StreamId = 300, Name = "None", Num = 3 },
+            });
+        (await _tunerHost.GetChannels(false, CancellationToken.None)).Should().HaveCount(3);
+        Plugin.Instance.Configuration.LiveChannelMode = LiveChannelSelectionMode.Custom;
+        Plugin.Instance.Configuration.SelectedLiveCategoryIds = [1];
+        _mockClient
+            .Setup(c => c.GetLiveStreamsByCategoryAsync(It.IsAny<ConnectionInfo>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new HttpRequestException("provider down"));
+
+        var result = await _tunerHost.GetChannels(false, CancellationToken.None);
+
+        result.Select(c => c.Id).Should().BeEquivalentTo("xtream_100", "xtream_300");
+    }
+
+    private static void SetupSecondProvider()
+    {
+        var second = TestDataBuilder.CreateProviderConfig();
+        second.BaseUrl = "http://second.example.com";
+        Plugin.Instance.Configuration.Providers.Add(second);
+        foreach (var provider in Plugin.Instance.Configuration.Providers)
+        {
+            provider.IsEnabled = true;
+        }
+    }
+
+    [Fact]
     public async Task RefreshChannels_OneProviderDown_FailsRatherThanStoreAnIncompleteList()
     {
         SetupTwoProviders();

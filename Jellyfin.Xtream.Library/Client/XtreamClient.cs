@@ -310,7 +310,9 @@ public class XtreamClient(HttpClient client, ILogger<XtreamClient> logger) : IXt
             return;
         }
 
-        string message = $"The provider {uri.Host} returned its account information instead of a list (account status: {account["status"]?.ToString() ?? "unknown"}).";
+        // Only a plain value: an object here would put whatever it holds, a password included, in the log.
+        string status = (account["status"] as JValue)?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "unknown";
+        string message = $"The provider {uri.Host} returned its account information instead of a list (account status: {status}).";
         logger.LogError("{Message} URL: {Url}", message, StreamUrlRedactor.Redact(uri));
         throw new JsonException(message);
     }
