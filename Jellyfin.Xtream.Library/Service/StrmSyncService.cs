@@ -691,12 +691,12 @@ public partial class StrmSyncService
         {
             if (provider.SyncMovies)
             {
-                CollectExistingStrmFiles(moviesPath, existingStrmFiles);
+                CollectExistingStrmFiles(moviesPath, existingStrmFiles, _logger);
             }
 
             if (provider.SyncSeries)
             {
-                CollectExistingStrmFiles(seriesPath, existingStrmFiles);
+                CollectExistingStrmFiles(seriesPath, existingStrmFiles, _logger);
             }
         }
 
@@ -875,10 +875,16 @@ public partial class StrmSyncService
             // Files the movie sync already removed are not orphans; counted as such, a label change
             // made the whole library look gone. They stay in the count the threshold measures
             // against, which is the library as it was before this run.
+            foreach (var (folder, reason) in unread.UnreadableFolders)
+            {
+                _logger.LogWarning("Could not list the files in {Folder} ({Reason}); orphan cleanup leaves that folder alone this run", folder, reason);
+            }
+
             var orphanedFiles = existingStrmFiles
                 .Except(supersededFiles.Keys, StringComparer.OrdinalIgnoreCase)
                 .Except(syncedFiles.Keys, StringComparer.OrdinalIgnoreCase)
                 .Where(f => !BelongsToSiblingProvider(f))
+                .Where(f => !unread.IsUnderUnreadableFolder(f))
                 .ToList();
 
             // Protection: Check if deletion would exceed safety threshold (provider glitch protection)
@@ -1744,7 +1750,13 @@ public partial class StrmSyncService
                         }
                     }
 
-                    if (KeepExistingMovieFiles(m.Stream.Name, m.Stream.StreamId, m.CategoryIds, provider, moviesPath, folderMappings, existingMovieFolders, groupingHint, syncedFiles, roleLedger, owners, candidate: candidate, streamFolders: streamFolders))
+                    bool keptButWriteAgain = KeepExistingMovieFiles(m.Stream.Name, m.Stream.StreamId, m.CategoryIds, provider, moviesPath, folderMappings, existingMovieFolders, groupingHint, syncedFiles, roleLedger, owners, candidate: candidate, streamFolders: streamFolders);
+
+                    // Unchanged at the provider says nothing about the disk. Series are checked for
+                    // missing files before they are skipped; a movie whose folder was deleted stayed
+                    // missing until the next full sync.
+                    if (keptButWriteAgain
+                        || RecordedMovieFilesAreGone(moviesPath, previousSnapshot.Movies[m.Stream.StreamId].FolderName, m.CategoryIds, folderMappings))
                     {
                         writeAgain.Add(m);
                     }
@@ -1756,7 +1768,7 @@ public partial class StrmSyncService
                 // missing until one (firestaerter3 on #207).
                 if (writeAgain.Count > 0)
                 {
-                    _logger.LogInformation("Incremental sync: writing {Count} unchanged movies again (recorded folder gone, or a file left from before one stream per label)", writeAgain.Count);
+                    _logger.LogInformation("Incremental sync: writing {Count} unchanged movies again (files missing from disk, or a file left from before one stream per label)", writeAgain.Count);
                     batchMovies.AddRange(writeAgain);
                 }
 
@@ -3263,17 +3275,7 @@ public partial class StrmSyncService
                                 // Ignore filesystem errors
                             }
 
-                            try
-                            {
-                                foreach (var strm in Directory.GetFiles(match.Path, "*.strm", SearchOption.AllDirectories))
-                                {
-                                    syncedFiles.TryAdd(strm, 0);
-                                }
-                            }
-                            catch (Exception)
-                            {
-                                // Ignore filesystem errors during orphan protection scan
-                            }
+                            KeepFilesUnder(match.Path, path => Directory.GetFiles(path, "*.strm", SearchOption.AllDirectories), syncedFiles, unread);
                         }
                     }
                 }
@@ -3456,17 +3458,7 @@ public partial class StrmSyncService
                                 }
 
                                 // Add existing files to synced set (for orphan protection)
-                                try
-                                {
-                                    foreach (var strm in directoryCache.GetOrAdd(match.Path, path => Directory.GetFiles(path, "*.strm", SearchOption.AllDirectories)))
-                                    {
-                                        syncedFiles.TryAdd(strm, 0);
-                                    }
-                                }
-                                catch (Exception)
-                                {
-                                    // Ignore filesystem errors during orphan protection scan
-                                }
+                                KeepFilesUnder(match.Path, folder => directoryCache.GetOrAdd(folder, path => Directory.GetFiles(path, "*.strm", SearchOption.AllDirectories)), syncedFiles, unread);
                             }
 
                             if (!foundMatch)
@@ -3928,7 +3920,7 @@ public partial class StrmSyncService
 
                     // A series that could not be read this run is not gone. Without this its
                     // existing STRMs count as orphans and cleanup deletes them.
-                    KeepExistingSeriesFiles(series.Name, provider, seriesPath, categoryIds, folderMappings, seriesFolderLookup, syncedFiles);
+                    KeepExistingSeriesFiles(series.Name, provider, seriesPath, categoryIds, folderMappings, seriesFolderLookup, syncedFiles, unread);
                     failedItems.Add(new FailedItem
                     {
                         ItemType = "Series",
@@ -3972,10 +3964,10 @@ public partial class StrmSyncService
             {
                 // Every mapped folder, for the same reason as movies: one category per series in the
                 // snapshot, a copy per mapped category on disk.
-                KeepExistingSeriesFiles(entry.Name, provider, seriesPath, AllMappedCategories(folderMappings, entry.CategoryId), folderMappings, seriesFolderLookup, syncedFiles);
+                KeepExistingSeriesFiles(entry.Name, provider, seriesPath, AllMappedCategories(folderMappings, entry.CategoryId), folderMappings, seriesFolderLookup, syncedFiles, unread);
                 unread.KeptSeries[id] = entry;
             },
-            (id, entry) => KeepExistingSeriesFiles(entry.Name, provider, seriesPath, [entry.CategoryId], folderMappings, seriesFolderLookup, syncedFiles));
+            (id, entry) => KeepExistingSeriesFiles(entry.Name, provider, seriesPath, [entry.CategoryId], folderMappings, seriesFolderLookup, syncedFiles, unread));
         result.SeriesKeptForUnreadCategories += keptForUnread;
 
         // Update result with thread-safe counters
@@ -4116,6 +4108,34 @@ public partial class StrmSyncService
         return TruncateFileNameToFsLimit(ApplyFileNameRegexPatterns(fileName, regexRemovalPatterns));
     }
 
+    /// <summary>
+    /// Marks the STRM files under a series folder this run does not write as still wanted. When the
+    /// folder cannot be listed, its files are not known to be orphans either, so the folder is
+    /// recorded and orphan cleanup leaves everything under it alone.
+    /// </summary>
+    /// <param name="folder">The series folder.</param>
+    /// <param name="list">Lists the STRM files under it.</param>
+    /// <param name="syncedFiles">The run's set of files that must survive cleanup.</param>
+    /// <param name="unread">Receives the folder when it cannot be listed.</param>
+    internal static void KeepFilesUnder(
+        string folder,
+        Func<string, IEnumerable<string>> list,
+        ConcurrentDictionary<string, byte> syncedFiles,
+        UnreadCategories unread)
+    {
+        try
+        {
+            foreach (var strm in list(folder))
+            {
+                syncedFiles.TryAdd(strm, 0);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            unread.UnreadableFolders[folder] = ex.Message;
+        }
+    }
+
     private static void KeepExistingSeriesFiles(
         string seriesTitle,
         ProviderConfig provider,
@@ -4123,7 +4143,8 @@ public partial class StrmSyncService
         IEnumerable<int> categoryIds,
         Dictionary<int, List<string>> folderMappings,
         Dictionary<string, (string Path, int Count)> seriesFolderLookup,
-        ConcurrentDictionary<string, byte> syncedFiles)
+        ConcurrentDictionary<string, byte> syncedFiles,
+        UnreadCategories unread)
     {
         string seriesName = SanitizeFileName(seriesTitle, provider.CustomTitleRemoveTerms);
         int? year = ExtractYear(seriesTitle);
@@ -4139,21 +4160,7 @@ public partial class StrmSyncService
                 continue;
             }
 
-            try
-            {
-                foreach (var strm in Directory.GetFiles(match.Path, "*.strm", SearchOption.AllDirectories))
-                {
-                    syncedFiles.TryAdd(strm, 0);
-                }
-            }
-            catch (IOException)
-            {
-                // Best effort, as for the skipped series above.
-            }
-            catch (UnauthorizedAccessException)
-            {
-                // Best effort, as for the skipped series above.
-            }
+            KeepFilesUnder(match.Path, path => Directory.GetFiles(path, "*.strm", SearchOption.AllDirectories), syncedFiles, unread);
         }
     }
 
@@ -5241,6 +5248,38 @@ public partial class StrmSyncService
     }
 
     /// <summary>
+    /// Whether the folder the last sync recorded for a movie holds no STRM file any more, in any of
+    /// the places the movie goes. A folder that still has one is left alone, whichever stream wrote
+    /// it: a stream can be recorded without a file of its own, when another version holds the name.
+    /// </summary>
+    /// <param name="moviesPath">The provider's movies folder.</param>
+    /// <param name="recordedFolderName">Folder name from the snapshot; empty in older snapshots.</param>
+    /// <param name="categoryIds">The movie's categories.</param>
+    /// <param name="folderMappings">Category to folder mappings, empty in Single folder mode.</param>
+    /// <returns>True when the movie has to be written again.</returns>
+    internal static bool RecordedMovieFilesAreGone(
+        string moviesPath,
+        string? recordedFolderName,
+        IEnumerable<int> categoryIds,
+        Dictionary<int, List<string>> folderMappings)
+    {
+        if (string.IsNullOrEmpty(recordedFolderName))
+        {
+            return false;
+        }
+
+        return categoryIds
+            .SelectMany(id => folderMappings.TryGetValue(id, out var mapped) ? mapped : Enumerable.Empty<string>())
+            .DefaultIfEmpty(string.Empty)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .All(target =>
+            {
+                string folder = Path.Combine(moviesPath, target, recordedFolderName);
+                return !Directory.Exists(folder) || !Directory.EnumerateFiles(folder, "*.strm").Any();
+            });
+    }
+
+    /// <summary>
     /// Marks the STRM files in a folder that belong to one stream as still wanted. A file whose
     /// address names another stream is left to answer for itself; one whose address names no
     /// stream id at all (a Dispatcharr proxy URL) is kept, since it cannot be told apart.
@@ -5808,7 +5847,7 @@ public partial class StrmSyncService
     private static bool StrmContentMatches(string strmPath, string expectedUrl)
         => string.Equals(ReadStrmUrl(strmPath), expectedUrl, StringComparison.Ordinal);
 
-    private static void CollectExistingStrmFiles(string basePath, HashSet<string> files)
+    private static void CollectExistingStrmFiles(string basePath, HashSet<string> files, ILogger logger)
     {
         if (!Directory.Exists(basePath))
         {
@@ -5826,10 +5865,71 @@ public partial class StrmSyncService
         {
             // Directory was deleted during enumeration
         }
-        catch (IOException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            // I/O error during enumeration (permissions, corrupted filesystem, etc.)
+            // Files that were not listed are never orphans, so stopping here deletes too little
+            // rather than too much. One folder without read permission used to fail the whole sync.
+            logger.LogWarning(ex, "Could not list every file under {Path}; orphan cleanup covers only the {Count} found", basePath, files.Count);
         }
+    }
+
+    /// <summary>
+    /// Deletes the files the sync writes under a library folder: every STRM file, the NFO and
+    /// thumbnail next to an episode, and the NFO and artwork of a movie or series folder left
+    /// without STRM files. Folders that end up empty go too. Everything else stays, because the
+    /// library path can point at a folder that also holds the user's own media. Folder links are
+    /// not followed, so nothing outside the library folder is touched.
+    /// </summary>
+    /// <param name="root">The provider's Movies or Series folder. It is kept itself.</param>
+    /// <param name="episodes">True for the Series folder, whose STRM files have their own sidecars.</param>
+    /// <returns>The number of STRM files deleted, and of folders kept because they hold other files.</returns>
+    internal static (int Deleted, int FoldersKept) DeleteSyncedFiles(string root, bool episodes)
+    {
+        var options = new EnumerationOptions
+        {
+            RecurseSubdirectories = true,
+            AttributesToSkip = FileAttributes.ReparsePoint,
+            IgnoreInaccessible = false,
+        };
+        var strmFiles = Directory.GetFiles(root, "*.strm", options);
+        var counts = new SyncResult();
+        foreach (var strm in strmFiles)
+        {
+            File.Delete(strm);
+            if (episodes)
+            {
+                DeleteEpisodeSidecars(strm);
+            }
+        }
+
+        var folders = strmFiles
+            .Select(f => Path.GetDirectoryName(f)!)
+            .Distinct(StringComparer.Ordinal)
+            .Where(f => !string.Equals(f, root, StringComparison.Ordinal))
+            .ToList();
+        foreach (var folder in folders)
+        {
+            CleanupEmptyDirectories(folder, root, root, counts);
+        }
+
+        // The folder that stayed is not always the one that held the STRM files: an emptied season
+        // folder goes while the show folder above it is kept for a file of the user's.
+        var kept = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var folder in folders)
+        {
+            string? current = folder;
+            while (current != null && current.Length > root.Length && !Directory.Exists(current))
+            {
+                current = Path.GetDirectoryName(current);
+            }
+
+            if (current != null && current.Length > root.Length)
+            {
+                kept.Add(current);
+            }
+        }
+
+        return (strmFiles.Length, kept.Count);
     }
 
     /// <summary>

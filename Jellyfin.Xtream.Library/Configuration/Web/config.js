@@ -2535,8 +2535,10 @@ var XtreamLibraryConfig = (function () {
     cleanConfirmMessage: function (folder, saved) {
         var name = (saved.Name || '').trim() || ('Provider ' + (this.activeProviderIndex + 1));
         var root = (saved.LibraryPath || '').trim().replace(/\/$/, '');
-        var message = 'Delete every ' + (folder === 'Movies' ? 'movie' : 'series') + ' file of "' + name + '" in '
+        var message = 'Delete every synced ' + (folder === 'Movies' ? 'movie' : 'series') + ' file of "' + name + '" in '
             + root + '/' + folder + '?\n\n'
+            + 'This removes all STRM files there, with the NFO files and artwork the sync wrote, including those of '
+            + 'other providers that use the same folder. Your own videos and other files stay.\n\n'
             + 'The next sync writes them again, but Jellyfin sees them as new items: watched status, '
             + 'favourites and resume points are lost. This cannot be undone.';
         var formRoot = document.getElementById('txtLibraryPath').value.trim().replace(/\/$/, '');

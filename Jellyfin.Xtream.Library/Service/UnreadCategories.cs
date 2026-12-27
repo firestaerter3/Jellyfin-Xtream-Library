@@ -8,6 +8,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using Jellyfin.Xtream.Library.Service.Models;
 
@@ -70,6 +71,12 @@ internal sealed class UnreadCategories
     public ConcurrentDictionary<int, SeriesSnapshot> KeptSeries { get; } = new();
 
     /// <summary>
+    /// Gets the series folders on disk that could not be listed this run, with the reason. What is
+    /// in them is unknown, so orphan cleanup must not judge it.
+    /// </summary>
+    public ConcurrentDictionary<string, string> UnreadableFolders { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
     /// Gets the VOD categories that were unread this run.
     /// </summary>
     public IReadOnlySet<int> UnreadMovieCategoryIds => MovieCategoryIds.Keys.ToHashSet();
@@ -78,6 +85,29 @@ internal sealed class UnreadCategories
     /// Gets the series categories that were unread this run.
     /// </summary>
     public IReadOnlySet<int> UnreadSeriesCategoryIds => SeriesCategoryIds.Keys.ToHashSet();
+
+    /// <summary>
+    /// Whether a file sits in or below a folder that could not be listed this run.
+    /// </summary>
+    /// <param name="file">The file's path.</param>
+    /// <returns>True when orphan cleanup has to leave it alone.</returns>
+    public bool IsUnderUnreadableFolder(string file)
+    {
+        if (UnreadableFolders.IsEmpty)
+        {
+            return false;
+        }
+
+        for (string? folder = Path.GetDirectoryName(file); !string.IsNullOrEmpty(folder); folder = Path.GetDirectoryName(folder))
+        {
+            if (UnreadableFolders.ContainsKey(folder))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
 
     /// <summary>
     /// Works out which of the fetched categories are unread.
