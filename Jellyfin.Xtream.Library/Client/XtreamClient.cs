@@ -32,6 +32,7 @@ using Jellyfin.Xtream.Library.Client.Models;
 using Jellyfin.Xtream.Library.Service;
 using Microsoft.Extensions.Logging;
 using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
 using Newtonsoft.Json.Serialization;
 
 #pragma warning disable CS1591
@@ -258,6 +259,8 @@ public class XtreamClient(HttpClient client, ILogger<XtreamClient> logger) : IXt
         Uri uri = new Uri(connectionInfo.BaseUrl + urlPath);
         string jsonContent = await GetStringWithRetryAsync(uri, cancellationToken).ConfigureAwait(false);
 
+        ThrowIfAccountInfoInsteadOfList<T>(jsonContent, uri);
+
         try
         {
             string trimmedJson = jsonContent.TrimStart();
@@ -279,6 +282,37 @@ public class XtreamClient(HttpClient client, ILogger<XtreamClient> logger) : IXt
             logger.LogError(ex, "Failed to deserialize response from Xtream API (URL: {Url}). JSON content: {Json}", StreamUrlRedactor.Redact(uri), jsonSample);
             throw;
         }
+    }
+
+    /// <summary>
+    /// Some providers ignore the action and answer a list request with the account details.
+    /// Parsing that fails with a page of type names, so say what happened instead.
+    /// </summary>
+    private void ThrowIfAccountInfoInsteadOfList<T>(string json, Uri uri)
+    {
+        if (!typeof(IList).IsAssignableFrom(typeof(T)) || !json.AsSpan().TrimStart().StartsWith("{"))
+        {
+            return;
+        }
+
+        JObject answer;
+        try
+        {
+            answer = JObject.Parse(json);
+        }
+        catch (JsonException)
+        {
+            return; // Not readable at all: the normal path reports that.
+        }
+
+        if (answer["user_info"] is not JObject account)
+        {
+            return;
+        }
+
+        string message = $"The provider {uri.Host} returned its account information instead of a list (account status: {account["status"]?.ToString() ?? "unknown"}).";
+        logger.LogError("{Message} URL: {Url}", message, StreamUrlRedactor.Redact(uri));
+        throw new JsonException(message);
     }
 
     private static bool IsEmptyJsonArray(string body)

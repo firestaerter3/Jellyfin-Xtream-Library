@@ -17,10 +17,12 @@
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Runtime.ExceptionServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
@@ -41,6 +43,8 @@ namespace Jellyfin.Xtream.Library.Service;
 /// </summary>
 public class LiveTvService : IDisposable
 {
+    private static readonly TimeSpan _lastKnownMaxAge = TimeSpan.FromDays(7);
+
     private readonly IXtreamClient _client;
     private readonly IDispatcharrClient _dispatcharrClient;
     private readonly IServerApplicationPaths _appPaths;
@@ -49,6 +53,7 @@ public class LiveTvService : IDisposable
     private readonly SemaphoreSlim _m3uLock = new(1, 1);
     private readonly SemaphoreSlim _epgLock = new(1, 1);
     private readonly SemaphoreSlim _snapshotLock = new(1, 1);
+    private readonly ConcurrentDictionary<string, (DateTime Time, List<LiveStreamInfo> Channels)> _lastGoodChannels = new();
 
     private string? _cachedM3U;
 
@@ -58,6 +63,8 @@ public class LiveTvService : IDisposable
     private DateTime _m3uCacheTime = DateTime.MinValue;
     private DateTime _catchupCacheTime = DateTime.MinValue;
     private DateTime _epgCacheTime = DateTime.MinValue;
+    private string? _lastGoodEpgXml;
+    private DateTime _lastGoodEpgTime = DateTime.MinValue;
     private int _refreshInFlight;
     private bool _disposed;
     private CatchupHistoryStore? _catchupHistory;
@@ -156,10 +163,16 @@ public class LiveTvService : IDisposable
             }
 
             _logger.LogInformation("Generating M3U playlist");
-            var channels = await GetFilteredChannelsAsync(cancellationToken).ConfigureAwait(false);
+            var fetch = await FetchChannelsAsync(cancellationToken).ConfigureAwait(false);
+            var channels = fetch.Channels;
             var categoryNames = await GetCategoryNameMapAsync(cancellationToken).ConfigureAwait(false);
             var m3u = GenerateM3U(channels, config, catchupOnly: false, GetServerBaseUrl(), categoryNames);
             ReportCredentialExposure(channels, config, catchupOnly: false);
+            if (fetch.Failure != null)
+            {
+                // Good enough to play from now, but not to keep: stored, it would outlive the outage.
+                return m3u;
+            }
 
             _cachedM3U = m3u;
             _m3uCacheTime = DateTime.UtcNow;
@@ -205,10 +218,15 @@ public class LiveTvService : IDisposable
             }
 
             _logger.LogInformation("Generating Catchup M3U playlist");
-            var channels = await GetFilteredChannelsAsync(cancellationToken).ConfigureAwait(false);
+            var fetch = await FetchChannelsAsync(cancellationToken).ConfigureAwait(false);
+            var channels = fetch.Channels;
             var categoryNames = await GetCategoryNameMapAsync(cancellationToken).ConfigureAwait(false);
             var m3u = GenerateM3U(channels, config, catchupOnly: true, GetServerBaseUrl(), categoryNames);
             ReportCredentialExposure(channels, config, catchupOnly: true);
+            if (fetch.Failure != null)
+            {
+                return m3u;
+            }
 
             _cachedCatchupM3U = m3u;
             _catchupCacheTime = DateTime.UtcNow;
@@ -243,11 +261,59 @@ public class LiveTvService : IDisposable
             }
 
             _logger.LogInformation("Generating XMLTV EPG");
-            var channels = await GetFilteredChannelsAsync(cancellationToken).ConfigureAwait(false);
-            var epgXml = await GenerateXmltvAsync(channels, config, GetServerBaseUrl(), cancellationToken).ConfigureAwait(false);
+            string epgXml;
+            bool complete;
+            bool hasChannels;
+            try
+            {
+                var fetch = await FetchChannelsAsync(cancellationToken).ConfigureAwait(false);
+                if (fetch.Failure != null && TryGetLastGoodEpg(config, out var lastGood))
+                {
+                    return lastGood;
+                }
 
-            _cachedEpgXml = epgXml;
-            _epgCacheTime = DateTime.UtcNow;
+                if (fetch.Failure != null && fetch.Answered.Count == 0)
+                {
+                    // An error, not an empty guide: Jellyfin then keeps its own copy.
+                    ExceptionDispatchInfo.Capture(fetch.Failure).Throw();
+                }
+
+                // Only the providers that answered: asking one that is down for the guide of each
+                // of its channels would take the retries and timeouts of every one of them.
+                epgXml = await GenerateXmltvAsync(fetch.Answered, config, GetServerBaseUrl(), cancellationToken).ConfigureAwait(false);
+                complete = fetch.Failure == null;
+                hasChannels = fetch.Channels.Count > 0;
+            }
+            catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+            {
+                if (TryGetLastGoodEpg(config, out var lastGood))
+                {
+                    _logger.LogWarning("Building the EPG failed: {Error}", ex.Message);
+                    return lastGood;
+                }
+
+                throw;
+            }
+
+            if (epgXml.Contains("<programme ", StringComparison.Ordinal))
+            {
+                if (complete)
+                {
+                    _lastGoodEpgXml = epgXml;
+                    _lastGoodEpgTime = DateTime.UtcNow;
+                }
+            }
+            else if (hasChannels && TryGetLastGoodEpg(config, out var lastGood))
+            {
+                // The channels came through but not one programme did.
+                return lastGood;
+            }
+
+            if (complete)
+            {
+                _cachedEpgXml = epgXml;
+                _epgCacheTime = DateTime.UtcNow;
+            }
 
             return epgXml;
         }
@@ -581,7 +647,14 @@ public class LiveTvService : IDisposable
     public async Task<LiveChannelDelta> RefreshChannelsAsync(CancellationToken cancellationToken)
     {
         var fetchStartedAt = DateTime.UtcNow;
-        var channels = await GetFilteredChannelsAsync(cancellationToken).ConfigureAwait(false);
+        var fetch = await FetchChannelsAsync(cancellationToken).ConfigureAwait(false);
+        if (fetch.Failure != null)
+        {
+            // This result is stored, and the delta would report the missing channels as removed.
+            ExceptionDispatchInfo.Capture(fetch.Failure).Throw();
+        }
+
+        var channels = fetch.Channels;
 
         // Persisted alongside the channels so group titles survive a restart without a second
         // round trip to the provider.
@@ -760,23 +833,125 @@ public class LiveTvService : IDisposable
         return CatchupPlanner.CatchupChannels(channels);
     }
 
-    internal async Task<List<LiveStreamInfo>> GetFilteredChannelsAsync(CancellationToken cancellationToken)
+    /// <summary>
+    /// Gets the Live TV channels of every provider. When one provider fails, its last known
+    /// channels stand in for it; see <see cref="FetchChannelsAsync"/>.
+    /// </summary>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The channels.</returns>
+    internal async Task<List<LiveStreamInfo>> GetFilteredChannelsAsync(CancellationToken cancellationToken) =>
+        (await FetchChannelsAsync(cancellationToken).ConfigureAwait(false)).Channels;
+
+    /// <summary>
+    /// Asks each provider for its channels. A provider that fails does not take the others down:
+    /// its last known channels are used. Jellyfin deletes every channel a tuner stops listing,
+    /// with its programmes, so leaving them out for the length of an outage is not harmless.
+    /// Only when there is nothing to list at all is the failure thrown.
+    /// </summary>
+    private async Task<ChannelFetch> FetchChannelsAsync(CancellationToken cancellationToken)
     {
         var config = Plugin.Instance.Configuration;
         ApplyClientTimeout(config);
         var liveTvProviders = ResolveLiveTvProviders(config).ToList();
         var allChannels = new List<LiveStreamInfo>();
+        var answered = new List<LiveStreamInfo>();
+        var failures = new List<Exception>();
 
         foreach (var provider in liveTvProviders)
         {
-            var connectionInfo = Plugin.Instance.GetCreds(provider.Index);
-            var providerChannels = await GetFilteredChannelsForProviderAsync(config, connectionInfo, provider.Index, cancellationToken).ConfigureAwait(false);
-            await StampDispatcharrUuidsAsync(provider.Provider, providerChannels, cancellationToken).ConfigureAwait(false);
-            allChannels.AddRange(providerChannels);
+            var key = string.Create(CultureInfo.InvariantCulture, $"{provider.Index}|{provider.Provider.BaseUrl}|{provider.Provider.Username}");
+            try
+            {
+                var connectionInfo = Plugin.Instance.GetCreds(provider.Index);
+                var providerChannels = await GetFilteredChannelsForProviderAsync(config, connectionInfo, provider.Index, cancellationToken).ConfigureAwait(false);
+                await StampDispatcharrUuidsAsync(provider.Provider, providerChannels, cancellationToken).ConfigureAwait(false);
+                _lastGoodChannels[key] = (DateTime.UtcNow, providerChannels);
+                allChannels.AddRange(providerChannels);
+                answered.AddRange(providerChannels);
+            }
+            catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+            {
+                failures.Add(ex);
+                var known = await GetLastKnownChannelsAsync(key, provider.Index, config, cancellationToken).ConfigureAwait(false);
+                allChannels.AddRange(known);
+                _logger.LogWarning(
+                    "Live TV provider {Provider} failed ({Error}); using its {Count} last known channels",
+                    provider.Provider.Name,
+                    ex.Message,
+                    known.Count);
+            }
+        }
+
+        if (failures.Count > 0 && allChannels.Count == 0)
+        {
+            ExceptionDispatchInfo.Capture(failures[0]).Throw();
         }
 
         _logger.LogInformation("Fetched {Count} Live TV channels from {ProviderCount} provider(s)", allChannels.Count, liveTvProviders.Count);
-        return allChannels;
+        return new ChannelFetch(allChannels, answered, failures.FirstOrDefault());
+    }
+
+    /// <summary>
+    /// The channels a provider had when it last answered: from memory, or after a restart from
+    /// the stored snapshot. Not older than <see cref="_lastKnownMaxAge"/>, so an account that is
+    /// gone for good does not keep its channels forever.
+    /// </summary>
+    private async Task<List<LiveStreamInfo>> GetLastKnownChannelsAsync(string key, int providerIndex, PluginConfiguration config, CancellationToken cancellationToken)
+    {
+        if (_lastGoodChannels.TryGetValue(key, out var stored))
+        {
+            return DateTime.UtcNow - stored.Time < _lastKnownMaxAge
+                ? ApplyRenderTimeFilters(stored.Channels, config)
+                : new List<LiveStreamInfo>();
+        }
+
+        try
+        {
+            var snapshot = await LoadChannelSnapshotAsync(cancellationToken).ConfigureAwait(false);
+            if (snapshot != null
+                && DateTime.UtcNow - snapshot.CreatedAt < _lastKnownMaxAge
+                && snapshot.ToChannels() is { } known
+                && snapshot.MatchesProviders(BuildProviderFingerprints(config)))
+            {
+                return ApplyRenderTimeFilters(known.Where(c => c.ProviderIndex == providerIndex).ToList(), config);
+            }
+        }
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+        {
+            _logger.LogWarning(ex, "Could not read the stored Live TV channels");
+        }
+
+        return new List<LiveStreamInfo>();
+    }
+
+    /// <summary>
+    /// Gets the channels and their category names for the native tuner, and stores them when
+    /// every provider answered, so they are there after a restart during an outage.
+    /// </summary>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The channels and the category names by id.</returns>
+    internal async Task<(List<LiveStreamInfo> Channels, Dictionary<int, string> CategoryNames)> GetTunerChannelsAsync(CancellationToken cancellationToken)
+    {
+        var fetch = await FetchChannelsAsync(cancellationToken).ConfigureAwait(false);
+        var categoryNames = await GetCategoryNameMapAsync(cancellationToken).ConfigureAwait(false);
+        if (fetch.Failure == null && fetch.Channels.Count > 0)
+        {
+            await PersistSnapshotAsync(fetch.Channels, categoryNames, cancellationToken).ConfigureAwait(false);
+        }
+
+        return (fetch.Channels, categoryNames);
+    }
+
+    private bool TryGetLastGoodEpg(PluginConfiguration config, out string epgXml)
+    {
+        epgXml = _lastGoodEpgXml ?? string.Empty;
+        if (epgXml.Length == 0 || DateTime.UtcNow - _lastGoodEpgTime >= TimeSpan.FromHours(config.EpgKeepLastHours))
+        {
+            return false;
+        }
+
+        _logger.LogWarning("The provider's guide is not available; keeping the one from {Time:u}", _lastGoodEpgTime);
+        return true;
     }
 
     /// <summary>
@@ -1941,4 +2116,10 @@ public class LiveTvService : IDisposable
         Dispose(disposing: true);
         GC.SuppressFinalize(this);
     }
+
+    /// <summary>What one round of asking the providers gave.</summary>
+    /// <param name="Channels">All channels, with last known ones for a provider that failed.</param>
+    /// <param name="Answered">Only the channels of providers that answered.</param>
+    /// <param name="Failure">The first failure, or null when every provider answered.</param>
+    private sealed record ChannelFetch(List<LiveStreamInfo> Channels, List<LiveStreamInfo> Answered, Exception? Failure);
 }

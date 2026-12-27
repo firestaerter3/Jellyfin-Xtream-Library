@@ -53,6 +53,7 @@ public class XtreamTunerHost : ITunerHost
     private readonly LiveTvService _liveTvService;
     private readonly IHttpClientFactory _httpClientFactory;
     private readonly ILogger<XtreamTunerHost> _logger;
+    private readonly object _loadLock = new();
     private volatile Dictionary<string, string> _channelNumberToChannelId = new();
     private volatile Dictionary<string, StreamStatsInfo> _streamStats = new();
     private volatile Dictionary<string, string> _dispatcharrUuids = new();
@@ -60,6 +61,8 @@ public class XtreamTunerHost : ITunerHost
     private DateTime _cacheTime = DateTime.MinValue;
     private bool _cachedNumberByCategory;
     private bool _cachedCategoryAsTag;
+    private Task? _channelLoad;
+    private DateTime _lastLoadFailure = DateTime.MinValue;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="XtreamTunerHost"/> class.
@@ -112,8 +115,7 @@ public class XtreamTunerHost : ITunerHost
 
         _logger.LogInformation("Fetching channels from Xtream API for native tuner");
 
-        var channels = await _liveTvService.GetFilteredChannelsAsync(cancellationToken).ConfigureAwait(false);
-        var categoryNames = await _liveTvService.GetCategoryNameMapAsync(cancellationToken).ConfigureAwait(false);
+        var (channels, categoryNames) = await _liveTvService.GetTunerChannelsAsync(cancellationToken).ConfigureAwait(false);
 
         if (config.LiveTvCategoryAsTag && categoryNames.Count == 0)
         {
@@ -208,9 +210,8 @@ public class XtreamTunerHost : ITunerHost
     /// <inheritdoc />
     public async Task<List<MediaSourceInfo>> GetChannelStreamMediaSources(string channelId, CancellationToken cancellationToken)
     {
-        await EnsureChannelsLoadedAsync(cancellationToken).ConfigureAwait(false);
-
-        if (!TryParseChannelId(channelId, out var providerIndex, out var streamId))
+        if (!await PrepareChannelLookupAsync(channelId, cancellationToken).ConfigureAwait(false)
+            || !TryParseChannelId(channelId, out var providerIndex, out var streamId))
         {
             return new List<MediaSourceInfo>();
         }
@@ -228,9 +229,8 @@ public class XtreamTunerHost : ITunerHost
     /// <inheritdoc />
     public async Task<ILiveStream> GetChannelStream(string channelId, string streamId, IList<ILiveStream> currentLiveStreams, CancellationToken cancellationToken)
     {
-        await EnsureChannelsLoadedAsync(cancellationToken).ConfigureAwait(false);
-
-        if (!TryParseChannelId(channelId, out var providerIndex, out var parsedStreamId))
+        if (!await PrepareChannelLookupAsync(channelId, cancellationToken).ConfigureAwait(false)
+            || !TryParseChannelId(channelId, out var providerIndex, out var parsedStreamId))
         {
             throw new System.IO.FileNotFoundException($"Channel {channelId} not found in Xtream tuner");
         }
@@ -256,12 +256,78 @@ public class XtreamTunerHost : ITunerHost
         return Task.FromResult(new List<TunerHostInfo>());
     }
 
+    /// <summary>
+    /// Loads the channel list if this tuner may own the channel. Jellyfin asks every tuner about
+    /// every channel, and an error from one of them stops it asking the rest, so a provider that is
+    /// down must not get in the way of a channel that belongs to another tuner.
+    /// </summary>
+    /// <param name="channelId">The channel id Jellyfin asked about.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>False when the channel is not, or cannot be shown to be, one of ours.</returns>
+    private async Task<bool> PrepareChannelLookupAsync(string channelId, CancellationToken cancellationToken)
+    {
+        bool isOwnId = channelId.StartsWith(ChannelIdPrefix, StringComparison.Ordinal);
+        if (!isOwnId && !channelId.StartsWith(JellyfinTunerPrefix, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        try
+        {
+            await EnsureChannelsLoadedAsync(cancellationToken).ConfigureAwait(false);
+            return true;
+        }
+        catch (Exception ex) when (!isOwnId && !cancellationToken.IsCancellationRequested)
+        {
+            // A real HDHomeRun uses the hdhr_ prefix as well, and without our list there is no
+            // telling whose channel this is.
+            _logger.LogWarning("Could not load the channel list ({Error}); leaving {ChannelId} to the other tuners", ex.Message, channelId);
+            return false;
+        }
+    }
+
     private async Task EnsureChannelsLoadedAsync(CancellationToken cancellationToken)
     {
-        if (_cachedChannels == null)
+        if (_cachedChannels != null)
         {
-            _logger.LogInformation("Channel cache empty (first use after restart), fetching channels from Dispatcharr");
-            await GetChannels(true, cancellationToken).ConfigureAwait(false);
+            return;
+        }
+
+        var config = Plugin.Instance.Configuration;
+        Task load;
+        lock (_loadLock)
+        {
+            if (_channelLoad is null || _channelLoad.IsCompleted)
+            {
+                if (DateTime.UtcNow - _lastLoadFailure < TimeSpan.FromSeconds(config.LiveTvFailureCooldownSeconds))
+                {
+                    throw new InvalidOperationException("The Live TV channel list failed to load a moment ago; not asking the provider again yet.");
+                }
+
+                _logger.LogInformation("Channel cache empty (first use after restart), fetching channels");
+
+                // On its own, not on the caller's token: several viewers share one load, and it
+                // has to outlive the one who gives up on it.
+                _channelLoad = Task.Run(LoadChannelsAsync, CancellationToken.None);
+            }
+
+            load = _channelLoad;
+        }
+
+        await load.WaitAsync(TimeSpan.FromSeconds(config.LiveTvLoadWaitSeconds), cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task LoadChannelsAsync()
+    {
+        try
+        {
+            await GetChannels(true, CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            _lastLoadFailure = DateTime.UtcNow;
+            _logger.LogWarning("Loading the Live TV channel list failed: {Error}", ex.Message);
+            throw;
         }
     }
 

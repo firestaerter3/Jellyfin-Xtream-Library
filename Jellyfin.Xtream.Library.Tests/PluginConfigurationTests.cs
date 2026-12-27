@@ -430,4 +430,16 @@ public class PluginConfigurationTests
 
         roundtripped.UseBetaChannel.Should().BeTrue();
     }
+
+    [Fact]
+    public void Validate_ClampsTheLiveTvFailureSettings()
+    {
+        var config = new PluginConfiguration { EpgKeepLastHours = -1, LiveTvLoadWaitSeconds = 0, LiveTvFailureCooldownSeconds = 99999 };
+
+        config.Validate();
+
+        config.EpgKeepLastHours.Should().Be(0);
+        config.LiveTvLoadWaitSeconds.Should().Be(5);
+        config.LiveTvFailureCooldownSeconds.Should().Be(3600);
+    }
 }
