@@ -78,6 +78,9 @@ public class XtreamClient(HttpClient client, ILogger<XtreamClient> logger) : IXt
     /// </summary>
     public int RequestDelayMs { get; set; }
 
+    /// <inheritdoc />
+    public bool YieldsToOthers { get; set; }
+
     /// <summary>
     /// Gets or sets the maximum number of retries for rate-limited requests.
     /// </summary>
@@ -305,7 +308,7 @@ public class XtreamClient(HttpClient client, ILogger<XtreamClient> logger) : IXt
         {
             // Before the timeout starts: time spent waiting for this host's turn is not time the
             // provider took to answer (GitHub #122).
-            await RequestGate.WaitTurnAsync(uri, RequestDelayMs, cancellationToken).ConfigureAwait(false);
+            await RequestGate.WaitTurnAsync(uri, RequestDelayMs, cancellationToken, YieldsToOthers).ConfigureAwait(false);
 
             // Bounds this attempt without touching HttpClient.Timeout, which is immutable
             // once a request has been sent and would therefore not be reconfigurable per

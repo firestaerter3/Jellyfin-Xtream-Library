@@ -121,6 +121,10 @@ public partial class StrmSyncService
         _appPaths = appPaths;
         _logger = logger;
 
+        // These clients are this service's own, so only the sync's requests step aside.
+        _client.YieldsToOthers = true;
+        _dispatcharrClient.YieldsToOthers = true;
+
         // Restore LastSyncResult from disk so the dashboard shows
         // the most recent sync result immediately after restart.
         lock (_syncHistoryLock)

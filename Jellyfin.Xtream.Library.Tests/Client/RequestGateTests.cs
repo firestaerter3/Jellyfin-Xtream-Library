@@ -74,6 +74,85 @@ public class RequestGateTests
         GapsBetween(starts).Should().OnlyContain(gap => gap >= 50 - Slack);
     }
 
+    // A full sync holds a queue of thousands of requests. Opening Live TV during one used to compete
+    // with every sync worker for each turn, and the client gave up before the channels arrived.
+    [Fact]
+    public async Task ARunningSync_LetsOtherRequestsGoFirst()
+    {
+        var host = UniqueHost();
+        var order = new ConcurrentQueue<string>();
+        var starts = new ConcurrentBag<double>();
+        var clock = Stopwatch.StartNew();
+        XtreamClient Client(string name) => new(
+            new HttpClient(new RecordingHandler(_ =>
+            {
+                starts.Add(clock.Elapsed.TotalMilliseconds);
+                order.Enqueue(name);
+                return (HttpStatusCode.OK, "{}");
+            })),
+            new Mock<ILogger<XtreamClient>>().Object) { RequestDelayMs = 30 };
+        var sync = Client("sync");
+        sync.YieldsToOthers = true;
+        var live = Client("live");
+        sync.UpdateUserAgent(null);
+        live.UpdateUserAgent(null);
+        using var stop = new CancellationTokenSource();
+        var info = new ConnectionInfo(host, "u", "p");
+
+        var workers = Enumerable.Range(0, 8).Select(async w =>
+        {
+            for (int i = 0; i < 1000 && !stop.IsCancellationRequested; i++)
+            {
+                await sync.GetVodInfoAsync(info, (w * 1000) + i, stop.Token);
+            }
+        }).ToList();
+        while (order.IsEmpty && !workers.Any(w => w.IsFaulted))
+        {
+            await Task.Delay(5);
+        }
+
+        int before = order.Count;
+        int served = 0;
+        using var patience = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        try
+        {
+            while (served < 10)
+            {
+                await live.GetVodInfoAsync(info, served, patience.Token);
+                served++;
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Reported below as too few served.
+        }
+
+        var during = order.Skip(before).ToList();
+
+        // The sync goes on once nobody else waits.
+        int turns = order.Count;
+        while (order.Count < turns + 3 && !workers.All(w => w.IsCompleted))
+        {
+            await Task.Delay(5);
+        }
+
+        stop.Cancel();
+        try
+        {
+            await Task.WhenAll(workers);
+        }
+        catch (OperationCanceledException)
+        {
+            // The workers were told to stop.
+        }
+
+        served.Should().Be(10, "the sync took {0} turns meanwhile", during.Count(o => o == "sync"));
+
+        // Between two requests made one after the other the sync may use the free turn, but never more.
+        during.Count(o => o == "sync").Should().BeLessThanOrEqualTo(12);
+        GapsBetween(starts).Should().OnlyContain(gap => gap >= 30 - Slack, "going first does not mean going early");
+    }
+
     // A 429 refuses the caller, not one request. Before, only the worker that got it backed off
     // while the others kept sending.
     [Fact]

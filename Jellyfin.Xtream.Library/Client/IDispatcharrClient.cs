@@ -29,6 +29,13 @@ public interface IDispatcharrClient
     int RequestDelayMs { get; set; }
 
     /// <summary>
+    /// Gets or sets a value indicating whether requests of this client let every other request to
+    /// the same host go first. The library sync turns it on, so opening Live TV or the settings
+    /// page during a sync does not wait behind thousands of catalogue requests.
+    /// </summary>
+    bool YieldsToOthers { get; set; }
+
+    /// <summary>
     /// Configures the client with REST API credentials.
     /// </summary>
     /// <param name="username">Django admin username.</param>
