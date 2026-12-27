@@ -55,8 +55,9 @@ internal static class ChannelLogoResolver
     /// <param name="icon">The configured logo value (may be null).</param>
     /// <param name="streamId">The channel stream ID.</param>
     /// <param name="baseUrl">The server base URL (no path), e.g. <c>http://127.0.0.1:8096</c>.</param>
+    /// <param name="providerIndex">Zero-based index of the channel's provider. Named in the URL from the second on.</param>
     /// <returns>The resolved logo URL, or null if <paramref name="icon"/> is null/empty/whitespace.</returns>
-    public static string? ResolveDisplayUrl(string? icon, int streamId, string baseUrl)
+    public static string? ResolveDisplayUrl(string? icon, int streamId, string baseUrl, int providerIndex = 0)
     {
         if (string.IsNullOrWhiteSpace(icon))
         {
@@ -71,6 +72,6 @@ internal static class ChannelLogoResolver
         var trimmed = baseUrl.TrimEnd('/');
         return string.Create(
             CultureInfo.InvariantCulture,
-            $"{trimmed}/{LogoRoute}/{streamId}");
+            $"{trimmed}/{LogoRoute}/{streamId}{(providerIndex > 0 ? $"?provider={providerIndex + 1}" : string.Empty)}");
     }
 }

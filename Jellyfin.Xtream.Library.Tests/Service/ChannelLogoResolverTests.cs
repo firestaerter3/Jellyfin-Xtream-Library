@@ -74,4 +74,13 @@ public class ChannelLogoResolverTests
         // Defensive: if the server URL can't be determined, don't emit a broken proxy URL.
         ChannelLogoResolver.ResolveDisplayUrl("/share/logo.png", 5, string.Empty).Should().Be("/share/logo.png");
     }
+
+    [Fact]
+    public void ResolveDisplayUrl_NamesTheProviderFromTheSecondOn()
+    {
+        ChannelLogoResolver.ResolveDisplayUrl("/logos/a.png", 5, "http://h", providerIndex: 0)
+            .Should().Be("http://h/XtreamLibrary/ChannelLogo/5");
+        ChannelLogoResolver.ResolveDisplayUrl("/logos/a.png", 5, "http://h", providerIndex: 1)
+            .Should().Be("http://h/XtreamLibrary/ChannelLogo/5?provider=2");
+    }
 }

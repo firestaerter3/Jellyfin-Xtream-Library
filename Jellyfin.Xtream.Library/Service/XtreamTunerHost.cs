@@ -171,7 +171,7 @@ public class XtreamTunerHost : ITunerHost
                 Id = channelId,
                 Name = cleanName,
                 Number = channelNumber,
-                ImageUrl = _liveTvService.ResolveChannelLogoUrl(channel.StreamIcon, channel.StreamId),
+                ImageUrl = _liveTvService.ResolveChannelLogoUrl(channel.StreamIcon, channel.StreamId, channel.ProviderIndex),
                 // GitHub #112. Jellyfin keeps radio in its own section, so a station filed as TV
                 // is not just mislabelled, it is in the wrong list entirely.
                 ChannelType = LiveStreamKind.IsRadio(channel.StreamType) ? ChannelType.Radio : ChannelType.TV,

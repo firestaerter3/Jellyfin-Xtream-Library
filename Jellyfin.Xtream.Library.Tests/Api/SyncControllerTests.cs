@@ -322,6 +322,19 @@ public class SyncControllerTests
 
     #region DownloadLog Tests
 
+    [Theory]
+    [InlineData("Provider URL changed (http://old.example.com:8080 -> https://new.example.org), forcing full sync", "old.example")]
+    [InlineData("HTTP 429 for URL: \"http://dispatcharr.lan/api/vod/\". Retry 1/3", "dispatcharr.lan")]
+    [InlineData("HttpRequestException: Name or service not known (old.example.com:80)", "old.example")]
+    [InlineData("Opening http://user:secret@old.example.com/x", "old.example")]
+    public void RedactLogLine_HidesHostsThatAreNoLongerConfigured(string line, string hidden)
+    {
+        var redacted = SyncController.RedactLogLine(line, null);
+
+        redacted.Should().NotContain(hidden).And.NotContain("new.example").And.NotContain("secret");
+        redacted.Should().Contain("REDACTED");
+    }
+
     [Fact]
     public void DownloadLog_ReturnsFileResult_WithRedactedContent()
     {

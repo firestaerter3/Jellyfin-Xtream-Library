@@ -118,9 +118,10 @@ public class LiveTvService : IDisposable
     /// </summary>
     /// <param name="streamIcon">The channel's logo value (may be null).</param>
     /// <param name="streamId">The channel stream ID.</param>
+    /// <param name="providerIndex">Zero-based index of the channel's provider.</param>
     /// <returns>The logo URL to expose to Jellyfin, or null if there is no logo.</returns>
-    public string? ResolveChannelLogoUrl(string? streamIcon, int streamId)
-        => ChannelLogoResolver.ResolveDisplayUrl(streamIcon, streamId, GetServerBaseUrl());
+    public string? ResolveChannelLogoUrl(string? streamIcon, int streamId, int providerIndex = 0)
+        => ChannelLogoResolver.ResolveDisplayUrl(streamIcon, streamId, GetServerBaseUrl(), providerIndex);
 
     /// <summary>
     /// Gets the M3U playlist for Live TV channels.
@@ -945,7 +946,7 @@ public class LiveTvService : IDisposable
         }
 
         // Apply channel overrides
-        var overrides = ChannelOverrideParser.Parse(config.ChannelOverrides);
+        var overrides = ChannelOverrideParser.Parse(config.ChannelOverrides, providerIndex);
         foreach (var channel in providerChannels)
         {
             channel.ProviderIndex = providerIndex;
@@ -1080,7 +1081,7 @@ public class LiveTvService : IDisposable
             extinf.Append(CultureInfo.InvariantCulture, $" tvg-name=\"{EscapeAttribute(cleanName)}\"");
             extinf.Append(CultureInfo.InvariantCulture, $" tvg-chno=\"{ChannelNumbering.Resolve(channel, stride, numberByCategory)}\"");
 
-            var logoUrl = ChannelLogoResolver.ResolveDisplayUrl(channel.StreamIcon, channel.StreamId, baseUrl);
+            var logoUrl = ChannelLogoResolver.ResolveDisplayUrl(channel.StreamIcon, channel.StreamId, baseUrl, channel.ProviderIndex);
             if (!string.IsNullOrEmpty(logoUrl))
             {
                 extinf.Append(CultureInfo.InvariantCulture, $" tvg-logo=\"{EscapeAttribute(logoUrl)}\"");
@@ -1374,7 +1375,7 @@ public class LiveTvService : IDisposable
             // tuner can line its channels up with this guide by number instead of by name alone,
             // which picks the wrong guide when two channels clean to the same name (GitHub #147).
             sb.Append(CultureInfo.InvariantCulture, $"    <display-name>{ChannelNumbering.Resolve(channel, epgStride, epgNumberByCategory)}</display-name>\n");
-            var iconUrl = ChannelLogoResolver.ResolveDisplayUrl(channel.StreamIcon, channel.StreamId, baseUrl);
+            var iconUrl = ChannelLogoResolver.ResolveDisplayUrl(channel.StreamIcon, channel.StreamId, baseUrl, channel.ProviderIndex);
             if (!string.IsNullOrEmpty(iconUrl))
             {
                 sb.Append(CultureInfo.InvariantCulture, $"    <icon src=\"{EscapeXml(iconUrl)}\" />\n");
