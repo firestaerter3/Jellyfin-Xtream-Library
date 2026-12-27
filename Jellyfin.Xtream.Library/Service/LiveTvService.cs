@@ -55,6 +55,7 @@ public class LiveTvService : IDisposable
     private string? _playlistsDispatcharrState;
     private string? _cachedCatchupM3U;
     private string? _cachedEpgXml;
+    private bool _cachedEpgMapsCategories;
     private DateTime _m3uCacheTime = DateTime.MinValue;
     private DateTime _catchupCacheTime = DateTime.MinValue;
     private DateTime _epgCacheTime = DateTime.MinValue;
@@ -236,6 +237,13 @@ public class LiveTvService : IDisposable
         await _epgLock.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
+            // Saving the settings does not clear this cache, so a guide built the other way goes here.
+            if (_cachedEpgMapsCategories != config.MapGuideCategories)
+            {
+                _cachedEpgMapsCategories = config.MapGuideCategories;
+                _cachedEpgXml = null;
+            }
+
             if (_cachedEpgXml != null && DateTime.UtcNow - _epgCacheTime < TimeSpan.FromMinutes(config.EpgCacheMinutes))
             {
                 _logger.LogDebug("Returning cached XMLTV EPG");

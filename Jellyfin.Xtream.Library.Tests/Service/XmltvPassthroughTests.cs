@@ -161,6 +161,11 @@ public sealed class XmltvPassthroughTests : IDisposable
         var xml = await _liveTvService.GetXmltvEpgAsync(CancellationToken.None);
 
         XDocument.Parse(xml).Descendants("category").Select(c => c.Value).Should().Equal(expected);
+
+        // The other way round at once, although the first guide is still cached.
+        Plugin.Instance.Configuration.MapGuideCategories = !map;
+        var other = await _liveTvService.GetXmltvEpgAsync(CancellationToken.None);
+        XDocument.Parse(other).Descendants("category").Should().HaveCount(3 - expected.Length);
     }
 
     [Fact]

@@ -31,6 +31,9 @@ public class GuideCategoryMapperTests
     [InlineData("Football", "Sports")]
     [InlineData("Jeunesse", "Kids")]
     [InlineData("Dessin animé", "Kids")]
+    [InlineData("Dessins animés", "Kids")]
+    [InlineData("Fussball", "Sports")]
+    [InlineData("Fußball", "Sports")]
     [InlineData("Dessin-anime", "Kids")]
     [InlineData("Journal", "News")]
     [InlineData("Actualité", "News")]
@@ -46,6 +49,11 @@ public class GuideCategoryMapperTests
     [InlineData("Transport")]
     [InlineData("Divertissement")]
     [InlineData("Téléfilm pornographique")]
+    [InlineData("Film pour adultes")]
+    [InlineData("Film per adulti")]
+    [InlineData("Película para adultos")]
+    [InlineData("Adult movies")]
+    [InlineData("Formation pour adultes")]
     [InlineData("  ")]
     public void Classify_AnythingElse_IsLeftAlone(string category)
     {

@@ -50,10 +50,16 @@ internal static class GuideCategoryMapper
         "magazine", "mag", "documentaire", "documentary", "doc", "serie", "series", "emission", "dokumentation", "documental",
     };
 
+    // Only next to a film word: "Film pour adultes" is one, "Formation pour adultes" is not.
+    private static readonly HashSet<string> _adultFilmWords = new(StringComparer.Ordinal)
+    {
+        "adult", "adults", "adulte", "adultes", "adulti", "adulto", "adultos", "erwachsene", "erwachsenen", "volwassenen", "xxx",
+    };
+
     private static readonly HashSet<string> _sportsWords = new(StringComparer.Ordinal)
     {
         "sport", "sports", "sportif", "sportive", "sportifs", "sportives", "multisports", "deporte", "deportes",
-        "football", "futbol", "fussball", "voetbal", "calcio", "rugby", "tennis", "basket", "basketball", "handball",
+        "football", "futbol", "fussball", "fußball", "voetbal", "calcio", "rugby", "tennis", "basket", "basketball", "handball",
         "volleyball", "cyclisme", "automobilisme", "motocyclisme", "athletisme", "equitation", "natation", "boxe", "golf",
     };
 
@@ -125,7 +131,8 @@ internal static class GuideCategoryMapper
             }
 
             // Adult programmes are not put forward in any section.
-            if (words.Any(w => w.StartsWith("porno", StringComparison.Ordinal) || w.StartsWith("eroti", StringComparison.Ordinal)))
+            if (words.Any(w => w.StartsWith("porno", StringComparison.Ordinal) || w.StartsWith("eroti", StringComparison.Ordinal))
+                || (words.Any(_movieWords.Contains) && words.Any(_adultFilmWords.Contains)))
             {
                 return Array.Empty<string>();
             }
@@ -133,7 +140,7 @@ internal static class GuideCategoryMapper
             movie |= _movieWords.Contains(words[0]);
             notMovie |= _notMovieWords.Contains(words[0]);
             sports |= words.Any(_sportsWords.Contains);
-            kids |= words.Any(_kidsWords.Contains) || name.Contains("dessin anime", StringComparison.Ordinal);
+            kids |= words.Any(_kidsWords.Contains) || name.Contains("dessin anime", StringComparison.Ordinal) || name.Contains("dessins animes", StringComparison.Ordinal);
             news |= name != CultureInfos && words.Any(_newsWords.Contains);
         }
 
