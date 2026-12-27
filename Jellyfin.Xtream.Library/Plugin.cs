@@ -131,6 +131,7 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
             EnableDispatcharrMode = config.EnableDispatcharrMode,
             DispatcharrBaseUrl = config.DispatcharrBaseUrl,
             GroupMoviesByTmdbId = config.GroupMoviesByTmdbId,
+            SkipUnmatchedMovies = config.SkipUnmatchedMovies,
             DispatcharrApiUser = config.DispatcharrApiUser,
             DispatcharrApiPass = config.DispatcharrApiPass,
             EnableIncrementalSync = config.EnableIncrementalSync,
@@ -361,6 +362,7 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
         target.EnableDispatcharrMode = source.EnableDispatcharrMode;
         target.DispatcharrBaseUrl = source.DispatcharrBaseUrl;
         target.GroupMoviesByTmdbId = source.GroupMoviesByTmdbId;
+        target.SkipUnmatchedMovies = source.SkipUnmatchedMovies;
         target.DispatcharrApiUser = source.DispatcharrApiUser;
         target.DispatcharrApiPass = source.DispatcharrApiPass;
         target.EnableIncrementalSync = source.EnableIncrementalSync;

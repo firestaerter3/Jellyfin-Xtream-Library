@@ -1794,4 +1794,30 @@ public class StrmSyncServiceTests
     }
 
     #endregion
+
+    [Theory]
+    [InlineData(false, false, null, null, null, false)]
+    [InlineData(true, false, null, null, null, true)]
+    [InlineData(true, true, null, null, null, false)]
+    [InlineData(true, false, 12345, null, null, false)]
+    [InlineData(true, false, null, 67890, null, false)]
+    [InlineData(true, false, null, null, "Movie (2020) [tmdbid-123]", false)]
+    [InlineData(true, false, null, null, "Informacie pre tipujucich (2026)", true)]
+    public void ShouldSkipUnmatchedMovie_EvaluatesExpectedConditions(
+        bool skipUnmatched,
+        bool hasOverride,
+        int? providerTmdbId,
+        int? autoLookupTmdbId,
+        string? existingFolderName,
+        bool expected)
+    {
+        var result = StrmSyncService.ShouldSkipUnmatchedMovie(
+            skipUnmatched,
+            hasOverride,
+            providerTmdbId,
+            autoLookupTmdbId,
+            existingFolderName);
+
+        Assert.Equal(expected, result);
+    }
 }

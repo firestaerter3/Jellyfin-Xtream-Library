@@ -1744,7 +1744,7 @@ public partial class StrmSyncService
                         }
                     }
 
-                    if (KeepExistingMovieFiles(m.Stream.Name, m.Stream.StreamId, m.CategoryIds, provider, moviesPath, folderMappings, existingMovieFolders, groupingHint, syncedFiles, roleLedger, owners, candidate: candidate, streamFolders: streamFolders))
+                    if (KeepExistingMovieFiles(m.Stream.Name, m.Stream.StreamId, m.CategoryIds, provider, moviesPath, folderMappings, existingMovieFolders, groupingHint, syncedFiles, roleLedger, owners, candidate: candidate, streamFolders: streamFolders, tmdbOverrides: tmdbOverrides))
                     {
                         writeAgain.Add(m);
                     }
@@ -2111,6 +2111,18 @@ public partial class StrmSyncService
                         // plain file name and one would be refused as a collision. Membership is
                         // restored from the recorded owner so the guest keeps its own file name on
                         // every later run (codex review).
+                        if (ShouldSkipUnmatchedMovie(
+                            provider.SkipUnmatchedMovies,
+                            tmdbOverrides.ContainsKey(baseName),
+                            providerTmdbId,
+                            autoLookupTmdbId: null,
+                            existingFolderName))
+                        {
+                            _logger.LogDebug("Skipping existing unmatched movie (SkipUnmatchedMovies=true): {MovieName}", baseName);
+                            Interlocked.Increment(ref moviesSkipped);
+                            return;
+                        }
+
                         if (groupByTmdb)
                         {
                             int? existingGroupId = tmdbOverrides.TryGetValue(baseName, out int pinnedExistingId)
@@ -2217,6 +2229,19 @@ public partial class StrmSyncService
                                 Interlocked.Increment(ref unmatchedCount);
                                 unmatchedMovies.Add(baseName);
                             }
+                        }
+
+                        if (enableMetadataLookup
+                            && ShouldSkipUnmatchedMovie(
+                                provider.SkipUnmatchedMovies,
+                                tmdbOverrides.ContainsKey(baseName),
+                                providerTmdbId,
+                                autoLookupTmdbId,
+                                existingFolderName: null))
+                        {
+                            _logger.LogDebug("Skipping unmatched movie (SkipUnmatchedMovies=true): {MovieName}", baseName);
+                            Interlocked.Increment(ref moviesSkipped);
+                            return;
                         }
 
                         folderName = BuildMovieFolderName(movieName, year, tmdbOverrides, providerTmdbId, autoLookupTmdbId);
@@ -4877,7 +4902,8 @@ public partial class StrmSyncService
         StrmOwnerResolver owners,
         bool ownFilesOnly = false,
         (string VersionLabel, string Url)? candidate = null,
-        Dictionary<string, Dictionary<int, List<string>>>? streamFolders = null)
+        Dictionary<string, Dictionary<int, List<string>>>? streamFolders = null,
+        Dictionary<string, int>? tmdbOverrides = null)
     {
         bool writeAgain = false;
         string movieName = SanitizeFileName(title, provider.CustomTitleRemoveTerms, isMovie: true);
@@ -4919,13 +4945,21 @@ public partial class StrmSyncService
             if (existingMovieFolders.TryGetValue(targetFolder, out var folderCache) &&
                 folderCache.TryGetValue(baseName, out var existingFolderName))
             {
-                if (ownFilesOnly)
+                if (!ShouldSkipUnmatchedMovie(
+                    provider.SkipUnmatchedMovies,
+                    tmdbOverrides?.ContainsKey(baseName) == true,
+                    providerTmdbId: null,
+                    autoLookupTmdbId: null,
+                    existingFolderName))
                 {
-                    ProtectOwnStrmFilesIn(Path.Combine(movieBasePath, existingFolderName), streamId, syncedFiles);
-                }
-                else
-                {
-                    ProtectOwnStrmIn(Path.Combine(movieBasePath, existingFolderName), streamId, syncedFiles, roleLedger, owners, keepUnattributed: true, recordedGroupOwner);
+                    if (ownFilesOnly)
+                    {
+                        ProtectOwnStrmFilesIn(Path.Combine(movieBasePath, existingFolderName), streamId, syncedFiles);
+                    }
+                    else
+                    {
+                        ProtectOwnStrmIn(Path.Combine(movieBasePath, existingFolderName), streamId, syncedFiles, roleLedger, owners, keepUnattributed: true, recordedGroupOwner);
+                    }
                 }
             }
 
@@ -5740,6 +5774,27 @@ public partial class StrmSyncService
     /// <param name="id">The id as the provider reported it.</param>
     /// <returns>True when the id identifies something.</returns>
     internal static bool IsUsableMetadataId(int id) => id > 0;
+
+    internal static bool ShouldSkipUnmatchedMovie(
+        bool skipUnmatchedMovies,
+        bool hasOverride,
+        int? providerTmdbId,
+        int? autoLookupTmdbId,
+        string? existingFolderName)
+    {
+        if (!skipUnmatchedMovies || hasOverride || providerTmdbId.HasValue || autoLookupTmdbId.HasValue)
+        {
+            return false;
+        }
+
+        if (!string.IsNullOrEmpty(existingFolderName)
+            && existingFolderName.Contains("[tmdbid-", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        return true;
+    }
 
     /// <summary>
     /// Builds a movie folder name, optionally with TMDb ID suffix.

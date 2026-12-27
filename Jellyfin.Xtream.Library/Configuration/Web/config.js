@@ -223,6 +223,7 @@ var XtreamLibraryConfig = (function () {
         document.getElementById('chkEnableDispatcharrMode').checked = p.EnableDispatcharrMode || false;
         document.getElementById('txtDispatcharrBaseUrl').value = p.DispatcharrBaseUrl || '';
         document.getElementById('chkGroupMoviesByTmdbId').checked = p.GroupMoviesByTmdbId === true;
+        document.getElementById('chkSkipUnmatchedMovies').checked = p.SkipUnmatchedMovies === true;
         document.getElementById('txtVersionLanguageRules').value = p.VersionLanguageRules || '';
         document.getElementById('txtVersionLanguageDefault').value = p.VersionLanguageDefault || '';
         document.getElementById('chkOneStreamPerVersionLabel').checked = p.OneStreamPerVersionLabel === true;
@@ -332,6 +333,7 @@ var XtreamLibraryConfig = (function () {
         p.EnableDispatcharrMode = document.getElementById('chkEnableDispatcharrMode').checked;
         p.DispatcharrBaseUrl = document.getElementById('txtDispatcharrBaseUrl').value.trim().replace(/\/$/, '');
         p.GroupMoviesByTmdbId = document.getElementById('chkGroupMoviesByTmdbId').checked;
+        p.SkipUnmatchedMovies = document.getElementById('chkSkipUnmatchedMovies').checked;
         p.VersionLanguageRules = document.getElementById('txtVersionLanguageRules').value;
         p.VersionLanguageDefault = document.getElementById('txtVersionLanguageDefault').value.trim();
         p.OneStreamPerVersionLabel = document.getElementById('chkOneStreamPerVersionLabel').checked;
