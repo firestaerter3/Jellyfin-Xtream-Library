@@ -29,7 +29,7 @@ namespace Jellyfin.Xtream.Library.Service;
 /// keep every channel and program that is no longer there. Any other failure (a 404, a refused
 /// connection, an unknown host) is quick and harmless to it, so those servers are left alone.
 /// </summary>
-internal sealed class LogoServerChecker
+public sealed class LogoServerChecker
 {
     private const int LogosPerServer = 2;
     private const int ParallelRequests = 16;
@@ -37,7 +37,7 @@ internal sealed class LogoServerChecker
     private static readonly TimeSpan ResultLifetime = TimeSpan.FromHours(1);
 
     private readonly IHttpClientFactory _httpClientFactory;
-    private readonly ILogger _logger;
+    private readonly ILogger<LogoServerChecker> _logger;
     private readonly TimeSpan _answerTimeout;
     private readonly object _lock = new();
     private readonly Dictionary<string, (bool Silent, DateTime CheckedAt)> _servers = new(StringComparer.OrdinalIgnoreCase);
@@ -48,7 +48,7 @@ internal sealed class LogoServerChecker
     /// <param name="httpClientFactory">The HTTP client factory.</param>
     /// <param name="logger">The logger instance.</param>
     /// <param name="answerTimeout">How long a server gets to answer. Null for 10 seconds.</param>
-    public LogoServerChecker(IHttpClientFactory httpClientFactory, ILogger logger, TimeSpan? answerTimeout = null)
+    public LogoServerChecker(IHttpClientFactory httpClientFactory, ILogger<LogoServerChecker> logger, TimeSpan? answerTimeout = null)
     {
         _httpClientFactory = httpClientFactory;
         _logger = logger;

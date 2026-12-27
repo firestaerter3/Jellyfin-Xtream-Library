@@ -147,7 +147,18 @@ public class XtreamTunerHostTests : IDisposable
             .ReturnsAsync(logos.Select((logo, i) => new LiveStreamInfo { StreamId = i + 1, Num = i + 1, Name = $"Channel {i}", StreamIcon = logo }).ToList());
         var handler = new LogoServers();
         _mockHttpClientFactory.Setup(f => f.CreateClient(It.IsAny<string>())).Returns(() => new HttpClient(handler, false));
-        var tuner = new XtreamTunerHost(_liveTvService, _mockHttpClientFactory.Object, NullLogger<XtreamTunerHost>.Instance, TimeSpan.FromMilliseconds(300));
+        var paths = new Mock<IServerApplicationPaths>();
+        paths.Setup(p => p.DataPath).Returns(Path.Combine(Path.GetTempPath(), "claude", "test-tuner-config"));
+        var appHost = new Mock<IServerApplicationHost>();
+        appHost.Setup(h => h.GetApiUrlForLocalAccess(It.IsAny<System.Net.IPAddress>(), It.IsAny<bool>())).Returns("http://127.0.0.1:8096");
+        using var service = new LiveTvService(
+            _mockClient.Object,
+            new Mock<IDispatcharrClient>().Object,
+            paths.Object,
+            appHost.Object,
+            NullLogger<LiveTvService>.Instance,
+            new LogoServerChecker(_mockHttpClientFactory.Object, NullLogger<LogoServerChecker>.Instance, TimeSpan.FromMilliseconds(300)));
+        var tuner = new XtreamTunerHost(service, _mockHttpClientFactory.Object, NullLogger<XtreamTunerHost>.Instance);
 
         // Opening a channel after a restart loads the list this way; it must not ask logo servers.
         var opening = await tuner.GetChannels(true, CancellationToken.None);
@@ -155,8 +166,12 @@ public class XtreamTunerHostTests : IDisposable
         opening.Select(c => c.ImageUrl).Should().Equal(logos);
 
         var refresh = await tuner.GetChannels(false, CancellationToken.None);
-        refresh.Select(c => c.ImageUrl).Should().Equal(
-            logos.Skip(1).Prepend("http://127.0.0.1:8096/XtreamLibrary/ChannelLogo/Placeholder.png"));
+        var expected = logos.Skip(1).Prepend("http://127.0.0.1:8096/XtreamLibrary/ChannelLogo/Placeholder.png").ToList();
+        refresh.Select(c => c.ImageUrl).Should().Equal(expected);
+
+        // Jellyfin replaces the tuner's logos with the ones in the guide.
+        var guide = System.Xml.Linq.XDocument.Parse(await service.GetXmltvEpgAsync(CancellationToken.None));
+        guide.Descendants("icon").Select(i => (string?)i.Attribute("src")).Should().Equal(expected);
 
         await tuner.GetChannels(false, CancellationToken.None);
         handler.Requests.Should().Be(logos.Length, "an answer is kept for an hour");
