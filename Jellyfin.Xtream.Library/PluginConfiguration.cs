@@ -213,7 +213,8 @@ public class PluginConfiguration : BasePluginConfiguration
 
     /// <summary>
     /// Gets or sets a value indicating whether programmes get the English category names Jellyfin
-    /// sorts its Programs tab by, next to the provider's own.
+    /// sorts its Programs tab by, next to the provider's own. A programme without a category gets
+    /// them from the provider category its channel is in.
     /// </summary>
     public bool MapGuideCategories { get; set; } = true;
 

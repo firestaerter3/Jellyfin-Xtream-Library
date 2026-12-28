@@ -168,6 +168,41 @@ public sealed class XmltvPassthroughTests : IDisposable
         XDocument.Parse(other).Descendants("category").Should().HaveCount(3 - expected.Length);
     }
 
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task AProgrammeWithoutACategoryGoesByItsChannels(bool map, bool upstreamXmltv)
+    {
+        Plugin.Instance.Configuration.MapGuideCategories = map;
+        var t = DateTimeOffset.UtcNow.AddMinutes(-10);
+        _client
+            .Setup(c => c.GetAllLiveStreamsAsync(It.IsAny<ConnectionInfo>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<LiveStreamInfo> { new() { StreamId = 1, Num = 1, Name = "Ciné+", EpgChannelId = "1", CategoryId = 415 } });
+        _client
+            .Setup(c => c.GetLiveCategoryAsync(It.IsAny<ConnectionInfo>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<Category> { new() { CategoryId = 415, CategoryName = "|FR| CINEMA" } });
+        _client
+            .Setup(c => c.GetXmltvAsync(It.IsAny<ConnectionInfo>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(upstreamXmltv
+                ? $"<tv><programme start=\"{XmltvTime(t)}\" stop=\"{XmltvTime(t.AddMinutes(90))}\" channel=\"1\"><title>Metropolis</title></programme></tv>"
+                : null);
+        _client
+            .Setup(c => c.GetSimpleDataTableAsync(It.IsAny<ConnectionInfo>(), 1, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new EpgListings
+            {
+                Listings = new List<EpgProgram>
+                {
+                    new() { StartTimestamp = t.ToUnixTimeSeconds(), StopTimestamp = t.AddMinutes(90).ToUnixTimeSeconds(), Title = "TWV0cm9wb2xpcw==" },
+                },
+            });
+
+        var xml = await _liveTvService.GetXmltvEpgAsync(CancellationToken.None);
+
+        var programme = XDocument.Parse(xml).Descendants("programme").Single();
+        programme.Elements("category").Select(c => c.Value).Should().Equal(map ? new[] { "Movie" } : Array.Empty<string>());
+    }
+
     [Fact]
     public async Task AProgrammeWithoutAReadableStartIsNotTreatedAsADuplicate()
     {

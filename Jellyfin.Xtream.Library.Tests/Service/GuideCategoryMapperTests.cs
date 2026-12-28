@@ -104,4 +104,33 @@ public class GuideCategoryMapperTests
 
         programme.Elements("category").Should().ContainSingle();
     }
+
+    [Theory]
+    [InlineData("|FR| ✪ CINEMA", "Movie")]
+    [InlineData("|FR| ✪ CINE POP", "Movie")]
+    [InlineData("|FR| ✪ JEUNESSE", "Kids")]
+    [InlineData("|FR| ✪ INFOS", "News")]
+    [InlineData("|FR| ✪ BEIN SPORT", "Sports")]
+    [InlineData("|FR| ✪ EUROSPORT 360", "Sports")]
+    [InlineData("UK MOVIES & SERIES", "")]
+    [InlineData("XXX CINEMA", "")]
+    [InlineData("|FR| ✪ TNT HD", "")]
+    [InlineData(null, "")]
+    public void ClassifyChannelCategory_ReadsTheProvidersCategoryNames(string? name, string expected)
+        => string.Join(',', GuideCategoryMapper.ClassifyChannelCategory(name)).Should().Be(expected);
+
+    [Theory]
+    [InlineData("<programme/>", 5400, "Movie")]
+    [InlineData("<programme/>", 1500, "")]
+    [InlineData("<programme/>", 0, "")]
+    [InlineData("<programme><episode-num>1.1.</episode-num></programme>", 5400, "")]
+    [InlineData("<programme><category>Magazine</category></programme>", 5400, "Magazine")]
+    public void AddChannelCategories_OnlyFillsAProgrammeWithoutOne(string xml, long seconds, string expected)
+    {
+        var programme = XElement.Parse(xml);
+
+        GuideCategoryMapper.AddChannelCategories(programme, new[] { "Movie" }, seconds);
+
+        string.Join(',', programme.Elements("category").Select(c => c.Value)).Should().Be(expected);
+    }
 }

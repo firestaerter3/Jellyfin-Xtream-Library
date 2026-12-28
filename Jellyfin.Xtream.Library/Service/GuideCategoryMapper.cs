@@ -25,7 +25,8 @@ namespace Jellyfin.Xtream.Library.Service;
 /// Jellyfin fills the Movies, Sports, Kids and News sections of its Programs tab, and colours the
 /// guide, by comparing a programme's categories with a fixed list of English words. A guide in
 /// another language says "Film" or "Jeunesse", matches nothing, and leaves those sections empty.
-/// The provider's own categories stay; the English one is added after them.
+/// The provider's own categories stay; the English one is added after them. A programme without
+/// any category goes by the provider category its channel is in.
 /// </para>
 /// </summary>
 internal static class GuideCategoryMapper
@@ -34,6 +35,8 @@ internal static class GuideCategoryMapper
     internal const string Sports = "Sports";
     internal const string Kids = "Kids";
     internal const string News = "News";
+
+    private const long MinimumFilmSeconds = 3600;
 
     // Used by French guides for arts and society programmes, not for the news.
     private const string CultureInfos = "culture infos";
@@ -109,6 +112,78 @@ internal static class GuideCategoryMapper
                 last.AddAfterSelf(added);
                 last = added;
             }
+        }
+    }
+
+    /// <summary>
+    /// Works out which of Jellyfin's sections a channel's programmes belong in, from the name of
+    /// the provider category the channel is in. Those names carry a country and decoration, such
+    /// as "|FR| CINEMA", so a word counts wherever it stands.
+    /// </summary>
+    /// <param name="channelCategory">The provider category's name.</param>
+    /// <returns>The matching section names.</returns>
+    internal static IReadOnlyList<string> ClassifyChannelCategory(string? channelCategory)
+    {
+        var words = Normalize(channelCategory ?? string.Empty).Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (words.Any(w => _adultFilmWords.Contains(w)
+            || w.StartsWith("porno", StringComparison.Ordinal)
+            || w.StartsWith("eroti", StringComparison.Ordinal)))
+        {
+            return Array.Empty<string>();
+        }
+
+        var result = new List<string>();
+        if (words.Any(w => _movieWords.Contains(w) || w == "cine") && !words.Any(_notMovieWords.Contains))
+        {
+            result.Add(Movie);
+        }
+
+        // Eurosport, MySports and the like are one word.
+        if (words.Any(w => _sportsWords.Contains(w) || w.Contains("sport", StringComparison.Ordinal)))
+        {
+            result.Add(Sports);
+        }
+
+        if (words.Any(_kidsWords.Contains))
+        {
+            result.Add(Kids);
+        }
+
+        if (words.Any(_newsWords.Contains))
+        {
+            result.Add(News);
+        }
+
+        return result;
+    }
+
+    /// <summary>
+    /// Picks the sections of a channel that suit one of its programmes. Everything on a film
+    /// channel is not a film: an episode, or anything under an hour, is left out of Movies.
+    /// </summary>
+    /// <param name="channelSections">The channel's sections, from <see cref="ClassifyChannelCategory"/>.</param>
+    /// <param name="seconds">How long the programme lasts, 0 when unknown.</param>
+    /// <param name="isEpisode">Whether the programme carries an episode number.</param>
+    /// <returns>The section names to give the programme.</returns>
+    internal static IEnumerable<string> ForProgramme(IReadOnlyList<string> channelSections, long seconds, bool isEpisode)
+        => channelSections.Where(s => s != Movie || (seconds >= MinimumFilmSeconds && !isEpisode));
+
+    /// <summary>
+    /// Gives a programme without any category the sections of its channel.
+    /// </summary>
+    /// <param name="programme">The programme element, changed in place.</param>
+    /// <param name="channelSections">The channel's sections, from <see cref="ClassifyChannelCategory"/>.</param>
+    /// <param name="seconds">How long the programme lasts, 0 when unknown.</param>
+    internal static void AddChannelCategories(XElement programme, IReadOnlyList<string> channelSections, long seconds)
+    {
+        if (programme.Elements("category").Any(c => !string.IsNullOrWhiteSpace(c.Value)))
+        {
+            return;
+        }
+
+        foreach (var section in ForProgramme(channelSections, seconds, programme.Elements("episode-num").Any()))
+        {
+            programme.Add(new XElement("category", section));
         }
     }
 
