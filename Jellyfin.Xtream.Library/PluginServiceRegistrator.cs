@@ -44,6 +44,7 @@ public class PluginServiceRegistrator : IPluginServiceRegistrator
         serviceCollection.AddSingleton<ITunerHost, XtreamTunerHost>();
         serviceCollection.AddSingleton<CatchupEpgCache>();
         serviceCollection.AddSingleton<CatchupStreamProber>();
+        serviceCollection.AddSingleton<CatchupLookup>();
 
         // Registered whatever the settings say, and gated at runtime in IsEnabledFor. Skipping the
         // registration instead would have Jellyfin delete the channel and everything under it on
