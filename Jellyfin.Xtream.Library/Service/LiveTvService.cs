@@ -41,6 +41,12 @@ namespace Jellyfin.Xtream.Library.Service;
 /// </summary>
 public class LiveTvService : IDisposable
 {
+    /// <summary>
+    /// How many EPG ids missing from a provider's XMLTV are fetched one by one. Each is a request
+    /// to the provider, made while Epg.xml is being built.
+    /// </summary>
+    private const int MaxUnlistedEpgIds = 250;
+
     private readonly IXtreamClient _client;
     private readonly IDispatcharrClient _dispatcharrClient;
     private readonly IServerApplicationPaths _appPaths;
@@ -1396,16 +1402,25 @@ public class LiveTvService : IDisposable
         // Fetch EPG data if enabled
         if (config.EnableEpg)
         {
-            // Build map: (provider, upstream epg_channel_id) -> our xtream_ id. Two providers can
+            // Build map: (provider, upstream epg_channel_id) -> our channels. Several channels of
+            // one provider often carry the same id (the HD, FHD and 4K copies of a channel), and
+            // each of them needs its own copy of the programmes. Two providers can
             // reuse the same epg_channel_id for two different channels, so the provider has to be
             // part of the key: a plain EpgChannelId map would let the second provider's entry
             // silently overwrite the first, or hand one provider's programmes to the other's channel.
-            var idMap = new Dictionary<(int ProviderIndex, string EpgChannelId), string>();
+            var idMap = new Dictionary<(int ProviderIndex, string EpgChannelId), List<LiveStreamInfo>>();
             foreach (var ch in channels)
             {
                 if (!string.IsNullOrEmpty(ch.EpgChannelId))
                 {
-                    idMap[(ch.ProviderIndex, ch.EpgChannelId.ToUpperInvariant())] = XtreamTunerHost.BuildChannelId(ch.ProviderIndex, ch.StreamId);
+                    var key = (ch.ProviderIndex, ch.EpgChannelId.ToUpperInvariant());
+                    if (!idMap.TryGetValue(key, out var sharing))
+                    {
+                        sharing = new List<LiveStreamInfo>();
+                        idMap[key] = sharing;
+                    }
+
+                    sharing.Add(ch);
                 }
             }
 
@@ -1426,6 +1441,9 @@ public class LiveTvService : IDisposable
             // window still needs the fallback for its visible guide, while what it recorded is
             // complete and must be kept.
             var resetProviders = new HashSet<int>();
+
+            // The ids each provider's XMLTV has at least one programme for, in or out of the window.
+            var listedIds = new HashSet<(int ProviderIndex, string EpgChannelId)>();
             if (idMap.Count > 0)
             {
                 var fragments = await GetProviderXmltvFragmentsAsync(channels, cancellationToken).ConfigureAwait(false);
@@ -1438,7 +1456,7 @@ public class LiveTvService : IDisposable
                 foreach (var (providerIndex, upstreamXml) in fragments)
                 {
                     providersWithXml.Add(providerIndex);
-                    var (written, recorded) = AppendUpstreamProgrammes(sb, upstreamXml, idMap, history, providerIndex, config, cancellationToken);
+                    var (written, recorded) = AppendUpstreamProgrammes(sb, upstreamXml, idMap, listedIds, history, providerIndex, config, cancellationToken);
                     passthroughCount += written;
 
                     // Nothing for the visible guide: fall back, or every channel of this provider
@@ -1488,29 +1506,78 @@ public class LiveTvService : IDisposable
                 var fallbackChannels = channels.Where(c => fallbackProviders.Contains(c.ProviderIndex)).ToList();
                 var epgData = await FetchEpgDataAsync(fallbackChannels, history, config, cancellationToken).ConfigureAwait(false);
 
-                foreach (var program in epgData.OrderBy(p => p.StartTimestamp))
-                {
-                    var startStr = FormatXmltvTime(program.StartTimestamp);
-                    var stopStr = FormatXmltvTime(program.StopTimestamp);
-                    var channelId = !string.IsNullOrEmpty(program.ChannelId) ? program.ChannelId : program.EpgId;
-
-                    sb.Append(CultureInfo.InvariantCulture, $"  <programme start=\"{startStr}\" stop=\"{stopStr}\" channel=\"{EscapeXml(channelId)}\">\n");
-                    sb.Append(CultureInfo.InvariantCulture, $"    <title>{EscapeXml(DecodeBase64(program.Title))}</title>\n");
-                    var desc = DecodeBase64(program.Description);
-                    if (!string.IsNullOrEmpty(desc))
-                    {
-                        sb.Append(CultureInfo.InvariantCulture, $"    <desc>{EscapeXml(desc)}</desc>\n");
-                    }
-
-                    sb.AppendLine("  </programme>");
-                }
+                AppendJsonProgrammes(sb, epgData);
             }
+
+            await AppendUnlistedChannelsAsync(sb, idMap, listedIds, fallbackProviders, history, config, cancellationToken).ConfigureAwait(false);
 
             await RecordCatchupHistoryAsync(history, cancellationToken).ConfigureAwait(false);
         }
 
         sb.AppendLine("</tv>");
         return sb.ToString();
+    }
+
+    /// <summary>
+    /// Fetches the guide of the channels whose EPG id a provider's XMLTV leaves out. Providers
+    /// often list only part of their channels there while answering for the others one by one.
+    /// Asked once per id, whatever the number of channels sharing it.
+    /// </summary>
+    private async Task AppendUnlistedChannelsAsync(
+        StringBuilder sb,
+        Dictionary<(int ProviderIndex, string EpgChannelId), List<LiveStreamInfo>> idMap,
+        HashSet<(int ProviderIndex, string EpgChannelId)> listedIds,
+        HashSet<int> fallbackProviders,
+        CatchupHistoryCollector history,
+        PluginConfiguration config,
+        CancellationToken cancellationToken)
+    {
+        // A provider in the fallback has just had every one of its channels fetched.
+        var unlisted = idMap
+            .Where(e => !fallbackProviders.Contains(e.Key.ProviderIndex) && !listedIds.Contains(e.Key))
+            .Select(e => e.Value)
+            .ToList();
+        if (unlisted.Count == 0)
+        {
+            return;
+        }
+
+        if (unlisted.Count > MaxUnlistedEpgIds)
+        {
+            _logger.LogInformation(
+                "{Count} EPG ids are missing from the upstream XMLTV; fetching the guide of the first {Max} only",
+                unlisted.Count,
+                MaxUnlistedEpgIds);
+            unlisted = unlisted.Take(MaxUnlistedEpgIds).ToList();
+        }
+        else
+        {
+            _logger.LogInformation("{Count} EPG ids are missing from the upstream XMLTV; fetching their guide per channel", unlisted.Count);
+        }
+
+        var sharing = unlisted.ToDictionary(c => XtreamTunerHost.BuildChannelId(c[0].ProviderIndex, c[0].StreamId));
+        var programmes = await FetchEpgDataAsync(unlisted.Select(c => c[0]).ToList(), history, config, cancellationToken, sharing).ConfigureAwait(false);
+        AppendJsonProgrammes(sb, programmes);
+    }
+
+    private static void AppendJsonProgrammes(StringBuilder sb, IEnumerable<EpgProgram> programmes)
+    {
+        foreach (var program in programmes.OrderBy(p => p.StartTimestamp))
+        {
+            var startStr = FormatXmltvTime(program.StartTimestamp);
+            var stopStr = FormatXmltvTime(program.StopTimestamp);
+            var channelId = !string.IsNullOrEmpty(program.ChannelId) ? program.ChannelId : program.EpgId;
+
+            sb.Append(CultureInfo.InvariantCulture, $"  <programme start=\"{startStr}\" stop=\"{stopStr}\" channel=\"{EscapeXml(channelId)}\">\n");
+            sb.Append(CultureInfo.InvariantCulture, $"    <title>{EscapeXml(DecodeBase64(program.Title))}</title>\n");
+            var desc = DecodeBase64(program.Description);
+            if (!string.IsNullOrEmpty(desc))
+            {
+                sb.Append(CultureInfo.InvariantCulture, $"    <desc>{EscapeXml(desc)}</desc>\n");
+            }
+
+            sb.AppendLine("  </programme>");
+        }
     }
 
     /// <summary>
@@ -1546,8 +1613,8 @@ public class LiveTvService : IDisposable
 
     /// <summary>
     /// Streams one provider's upstream XMLTV document and appends each &lt;programme&gt; whose
-    /// (provider, channel) is in <paramref name="idMap"/>, rewriting its channel attribute to
-    /// our xtream_ id. All other programme child elements (category, rating, credits, icon,
+    /// (provider, channel) is in <paramref name="idMap"/>, once for each of our channels carrying
+    /// that id, with the channel attribute rewritten to our xtream_ id. All other programme child elements (category, rating, credits, icon,
     /// etc.) are preserved verbatim.
     /// </summary>
     /// <returns>The programmes written to the visible EPG and the programmes recorded for
@@ -1556,7 +1623,8 @@ public class LiveTvService : IDisposable
     private (int Written, int Recorded) AppendUpstreamProgrammes(
         StringBuilder sb,
         string upstreamXml,
-        Dictionary<(int ProviderIndex, string EpgChannelId), string> idMap,
+        Dictionary<(int ProviderIndex, string EpgChannelId), List<LiveStreamInfo>> idMap,
+        HashSet<(int ProviderIndex, string EpgChannelId)> listedIds,
         CatchupHistoryCollector history,
         int providerIndex,
         PluginConfiguration config,
@@ -1597,11 +1665,14 @@ public class LiveTvService : IDisposable
                 }
 
                 var upstreamCh = reader.GetAttribute("channel");
-                if (string.IsNullOrEmpty(upstreamCh) || !idMap.TryGetValue((providerIndex, upstreamCh.ToUpperInvariant()), out var ourId))
+                var epgId = upstreamCh?.ToUpperInvariant() ?? string.Empty;
+                if (string.IsNullOrEmpty(upstreamCh) || !idMap.TryGetValue((providerIndex, epgId), out var ourChannels))
                 {
                     reader.Skip();
                     continue;
                 }
+
+                listedIds.Add((providerIndex, epgId));
 
                 // Optional time-window filter to keep the EPG file proportional to EpgDaysToFetch.
                 // A catch-up channel's programme outside the window is still read, for the
@@ -1632,7 +1703,7 @@ public class LiveTvService : IDisposable
                 // The recorded guide gets its own overlap filter: a doubled listing must not reach the
                 // history twice, and a past copy read only for history must not hide the copy that
                 // is still inside the window from Epg.xml.
-                if (isRecordable && keptHistory.TryKeep(ourId, element.Element("title")?.Value, startUnix, stopUnix))
+                if (isRecordable && keptHistory.TryKeep(epgId, element.Element("title")?.Value, startUnix, stopUnix))
                 {
                     history.Add(
                         providerIndex,
@@ -1656,13 +1727,12 @@ public class LiveTvService : IDisposable
                 // Only with both times read: a missing start would otherwise count as 1970 and
                 // swallow every later programme of that title.
                 if (hasStart && hasStop && startUnix < stopUnix
-                    && !kept.TryKeep(ourId, element.Element("title")?.Value, startUnix, stopUnix))
+                    && !kept.TryKeep(epgId, element.Element("title")?.Value, startUnix, stopUnix))
                 {
                     duplicates++;
                     continue;
                 }
 
-                element.SetAttributeValue("channel", ourId);
                 if (!config.IncludeProgramImages)
                 {
                     // Jellyfin keeps a copy of a programme image per programme under
@@ -1676,8 +1746,12 @@ public class LiveTvService : IDisposable
                     UsePortraitIcons(element, PortraitImages);
                 }
 
-                sb.Append("  ").Append(element.ToString(SaveOptions.DisableFormatting)).Append('\n');
-                written++;
+                foreach (var channel in ourChannels)
+                {
+                    element.SetAttributeValue("channel", XtreamTunerHost.BuildChannelId(channel.ProviderIndex, channel.StreamId));
+                    sb.Append("  ").Append(element.ToString(SaveOptions.DisableFormatting)).Append('\n');
+                    written++;
+                }
             }
         }
         catch (XmlException ex)
@@ -1792,11 +1866,21 @@ public class LiveTvService : IDisposable
         return fragments;
     }
 
+    /// <summary>
+    /// Fetches the guide of each channel with one request per channel.
+    /// </summary>
+    /// <param name="channels">The channels to ask for.</param>
+    /// <param name="history">The recorded guide of the catch-up channels.</param>
+    /// <param name="config">The plugin configuration.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <param name="sharing">For a channel id in <paramref name="channels"/>, every channel its answer is for, itself included.</param>
+    /// <returns>The programmes inside the EPG window.</returns>
     private async Task<List<EpgProgram>> FetchEpgDataAsync(
         List<LiveStreamInfo> channels,
         CatchupHistoryCollector history,
         PluginConfiguration config,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Dictionary<string, List<LiveStreamInfo>>? sharing = null)
     {
         var allPrograms = new List<EpgProgram>();
         using var semaphore = new SemaphoreSlim(config.EpgParallelism);
@@ -1824,18 +1908,28 @@ public class LiveTvService : IDisposable
                 // Map channel ID to match the native tuner's xtream_ prefix
                 var channelId = XtreamTunerHost.BuildChannelId(channel.ProviderIndex, channel.StreamId);
 
-                foreach (var program in epgListings.Listings)
-                {
-                    program.ChannelId = channelId;
-                }
+                var targets = sharing != null && sharing.TryGetValue(channelId, out var same) ? same : new List<LiveStreamInfo> { channel };
 
                 // Before the window filter below: what has already aired is what the recorded
                 // catch-up guide is for.
-                history.Add(channel, epgListings.Listings);
+                foreach (var target in targets)
+                {
+                    history.Add(target, epgListings.Listings);
+                }
 
                 // Filter to our time range
-                return epgListings.Listings
+                var inWindow = epgListings.Listings
                     .Where(p => p.StopTimestamp > pastGraceTime.ToUnixTimeSeconds() && p.StartTimestamp < endTime.ToUnixTimeSeconds())
+                    .ToList();
+                return targets
+                    .SelectMany(target => inWindow.Select(p => new EpgProgram
+                    {
+                        ChannelId = XtreamTunerHost.BuildChannelId(target.ProviderIndex, target.StreamId),
+                        Title = p.Title,
+                        Description = p.Description,
+                        StartTimestamp = p.StartTimestamp,
+                        StopTimestamp = p.StopTimestamp,
+                    }))
                     .ToList();
             }
             catch (Exception ex)

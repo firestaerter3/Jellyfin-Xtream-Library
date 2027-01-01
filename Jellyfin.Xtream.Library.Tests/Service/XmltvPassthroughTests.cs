@@ -235,6 +235,77 @@ public sealed class XmltvPassthroughTests : IDisposable
     }
 
     [Fact]
+    public async Task EveryChannelSharingAnEpgIdGetsTheProgrammes()
+    {
+        var t = DateTimeOffset.UtcNow.AddMinutes(-10);
+        _client
+            .Setup(c => c.GetAllLiveStreamsAsync(It.IsAny<ConnectionInfo>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<LiveStreamInfo>
+            {
+                new() { StreamId = 1, Num = 1, Name = "TF1 HD", EpgChannelId = "tf1.fr" },
+                new() { StreamId = 2, Num = 2, Name = "TF1 4K", EpgChannelId = "TF1.fr" },
+            });
+        string P(int from, int to) =>
+            $"<programme start=\"{XmltvTime(t.AddMinutes(from))}\" stop=\"{XmltvTime(t.AddMinutes(to))}\" channel=\"tf1.fr\"><title>Journal</title></programme>";
+        _client
+            .Setup(c => c.GetXmltvAsync(It.IsAny<ConnectionInfo>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync("<tv>" + P(0, 40) + P(15, 55) + "</tv>");
+
+        var xml = await _liveTvService.GetXmltvEpgAsync(CancellationToken.None);
+
+        XDocument.Parse(xml).Descendants("programme").Select(p => p.Attribute("channel")!.Value).Should().BeEquivalentTo(
+            new[] { XtreamTunerHost.BuildChannelId(0, 1), XtreamTunerHost.BuildChannelId(0, 2) },
+            "both channels need the programme, and the overlapping repeat is left out of both");
+        _client.Verify(c => c.GetSimpleDataTableAsync(It.IsAny<ConnectionInfo>(), It.IsAny<int>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task ChannelsTheXmltvLeavesOutAreFetchedOncePerEpgId()
+    {
+        var now = DateTimeOffset.UtcNow;
+        _client
+            .Setup(c => c.GetAllLiveStreamsAsync(It.IsAny<ConnectionInfo>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<LiveStreamInfo>
+            {
+                new() { StreamId = 1, Num = 1, Name = "Listed", EpgChannelId = "listed" },
+                new() { StreamId = 2, Num = 2, Name = "Unlisted HD", EpgChannelId = "unlisted" },
+                new() { StreamId = 3, Num = 3, Name = "Unlisted 4K", EpgChannelId = "unlisted" },
+                new() { StreamId = 4, Num = 4, Name = "Listed, nothing in the window", EpgChannelId = "old" },
+                new() { StreamId = 5, Num = 5, Name = "No id", EpgChannelId = string.Empty },
+            });
+        string P(int from, string channel) =>
+            $"<programme start=\"{XmltvTime(now.AddMinutes(from))}\" stop=\"{XmltvTime(now.AddMinutes(from + 60))}\" channel=\"{channel}\"><title>From XMLTV</title></programme>";
+        _client
+            .Setup(c => c.GetXmltvAsync(It.IsAny<ConnectionInfo>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync("<tv>" + P(-30, "listed") + P(-600, "old") + "</tv>");
+        _client
+            .Setup(c => c.GetSimpleDataTableAsync(It.IsAny<ConnectionInfo>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(() => new EpgListings
+            {
+                Listings = new List<EpgProgram>
+                {
+                    new()
+                    {
+                        StartTimestamp = now.AddMinutes(-30).ToUnixTimeSeconds(),
+                        StopTimestamp = now.AddMinutes(30).ToUnixTimeSeconds(),
+                        Title = "RnJvbSBKU09O",
+                    },
+                },
+            });
+
+        var xml = await _liveTvService.GetXmltvEpgAsync(CancellationToken.None);
+
+        var programmes = XDocument.Parse(xml).Descendants("programme").ToLookup(p => p.Element("title")!.Value, p => p.Attribute("channel")!.Value);
+        programmes["From XMLTV"].Should().Equal(XtreamTunerHost.BuildChannelId(0, 1));
+        programmes["From JSON"].Should().BeEquivalentTo(new[] { XtreamTunerHost.BuildChannelId(0, 2), XtreamTunerHost.BuildChannelId(0, 3) });
+        _client.Verify(c => c.GetSimpleDataTableAsync(It.IsAny<ConnectionInfo>(), 2, It.IsAny<CancellationToken>()), Times.Once);
+        _client.Verify(
+            c => c.GetSimpleDataTableAsync(It.IsAny<ConnectionInfo>(), It.IsAny<int>(), It.IsAny<CancellationToken>()),
+            Times.Once,
+            "one request per id, none for a listed channel or one without an id");
+    }
+
+    [Fact]
     public async Task TwoProvidersReusingTheSameEpgChannelIdDoNotCrossOverTheProgramme()
     {
         var config = Plugin.Instance.Configuration;
