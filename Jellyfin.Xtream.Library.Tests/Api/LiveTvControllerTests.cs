@@ -423,4 +423,15 @@ public class LiveTvControllerTests : IDisposable
         content.StatusCode.Should().Be(StatusCodes.Status404NotFound);
         content.Content.Should().BeNull();
     }
+
+    [Fact]
+    public void PlaceholderLogo_IsAnEmbeddedPng()
+    {
+        var result = _controller.GetPlaceholderLogo().Should().BeOfType<Microsoft.AspNetCore.Mvc.FileStreamResult>().Subject;
+
+        result.ContentType.Should().Be("image/png");
+        using var stream = result.FileStream;
+        stream.ReadByte().Should().Be(0x89);
+        stream.ReadByte().Should().Be('P');
+    }
 }

@@ -46,6 +46,7 @@ public class LiveTvService : IDisposable
     private readonly IServerApplicationPaths _appPaths;
     private readonly IServerApplicationHost _appHost;
     private readonly ILogger<LiveTvService> _logger;
+    private readonly LogoServerChecker? _logoServers;
     private readonly SemaphoreSlim _m3uLock = new(1, 1);
     private readonly SemaphoreSlim _epgLock = new(1, 1);
     private readonly SemaphoreSlim _snapshotLock = new(1, 1);
@@ -72,13 +73,15 @@ public class LiveTvService : IDisposable
     /// <param name="appPaths">The Jellyfin application paths (used to locate the channel snapshot file).</param>
     /// <param name="appHost">The Jellyfin application host (used to resolve the server base URL for channel-logo proxy links).</param>
     /// <param name="logger">The logger instance.</param>
-    public LiveTvService(IXtreamClient client, IDispatcharrClient dispatcharrClient, IServerApplicationPaths appPaths, IServerApplicationHost appHost, ILogger<LiveTvService> logger)
+    /// <param name="logoServers">Finds logo servers that never answer. Null to use every logo as it is.</param>
+    public LiveTvService(IXtreamClient client, IDispatcharrClient dispatcharrClient, IServerApplicationPaths appPaths, IServerApplicationHost appHost, ILogger<LiveTvService> logger, LogoServerChecker? logoServers = null)
     {
         _client = client;
         _dispatcharrClient = dispatcharrClient;
         _appPaths = appPaths;
         _appHost = appHost;
         _logger = logger;
+        _logoServers = logoServers;
     }
 
     /// <summary>
@@ -114,13 +117,33 @@ public class LiveTvService : IDisposable
 
     /// <summary>
     /// Resolves a channel logo value for output: local filesystem paths are rewritten to the
-    /// ChannelLogo proxy endpoint; http(s) URLs pass through. See issue #53.
+    /// ChannelLogo proxy endpoint; http(s) URLs pass through (issue #53), unless their server is
+    /// known not to answer: those channels get a placeholder.
     /// </summary>
     /// <param name="streamIcon">The channel's logo value (may be null).</param>
     /// <param name="streamId">The channel stream ID.</param>
     /// <returns>The logo URL to expose to Jellyfin, or null if there is no logo.</returns>
     public string? ResolveChannelLogoUrl(string? streamIcon, int streamId)
-        => ChannelLogoResolver.ResolveDisplayUrl(streamIcon, streamId, GetServerBaseUrl());
+    {
+        var baseUrl = GetServerBaseUrl();
+        if (_logoServers?.IsOnSilentServer(streamIcon) != true)
+        {
+            return ChannelLogoResolver.ResolveDisplayUrl(streamIcon, streamId, baseUrl);
+        }
+
+        // Not null: Jellyfin would then keep the old URL and ask for it again.
+        return string.IsNullOrEmpty(baseUrl) ? null : $"{baseUrl.TrimEnd('/')}/{ChannelLogoResolver.PlaceholderRoute}";
+    }
+
+    /// <summary>
+    /// Asks the logo servers of these channels for an answer, so <see cref="ResolveChannelLogoUrl"/>
+    /// knows the ones that give none.
+    /// </summary>
+    /// <param name="channels">The channels.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>A task that ends when every server has answered or run out of time.</returns>
+    internal Task CheckLogoServersAsync(IEnumerable<LiveStreamInfo> channels, CancellationToken cancellationToken)
+        => _logoServers?.CheckAsync(channels.Select(c => c.StreamIcon), cancellationToken) ?? Task.CompletedTask;
 
     /// <summary>
     /// Gets the M3U playlist for Live TV channels.
@@ -1362,6 +1385,9 @@ public class LiveTvService : IDisposable
         sb.AppendLine("<?xml version=\"1.0\" encoding=\"UTF-8\"?>");
         sb.AppendLine("<tv generator-info-name=\"Jellyfin Xtream Library\">");
 
+        // Jellyfin prefers the logos in this file over the tuner's own.
+        await CheckLogoServersAsync(channels, cancellationToken).ConfigureAwait(false);
+
         // Channel definitions
         int epgStride = ChannelNumbering.ComputeStride(channels);
         bool epgNumberByCategory = config.LiveTvNumberByCategory;
@@ -1384,7 +1410,7 @@ public class LiveTvService : IDisposable
             // tuner can line its channels up with this guide by number instead of by name alone,
             // which picks the wrong guide when two channels clean to the same name (GitHub #147).
             sb.Append(CultureInfo.InvariantCulture, $"    <display-name>{ChannelNumbering.Resolve(channel, epgStride, epgNumberByCategory)}</display-name>\n");
-            var iconUrl = ChannelLogoResolver.ResolveDisplayUrl(channel.StreamIcon, channel.StreamId, baseUrl);
+            var iconUrl = ResolveChannelLogoUrl(channel.StreamIcon, channel.StreamId);
             if (!string.IsNullOrEmpty(iconUrl))
             {
                 sb.Append(CultureInfo.InvariantCulture, $"    <icon src=\"{EscapeXml(iconUrl)}\" />\n");

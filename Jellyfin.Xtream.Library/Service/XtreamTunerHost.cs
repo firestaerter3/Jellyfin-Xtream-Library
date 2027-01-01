@@ -121,6 +121,13 @@ public class XtreamTunerHost : ITunerHost
                 "Tag channels with their category is on, but the category list could not be read (fetch failed, or more than one Live TV provider); channels get only their override tags this refresh");
         }
 
+        // Refresh Guide always asks for a fresh list. Opening a channel does not, and must not wait
+        // for logo servers.
+        if (!enableCache)
+        {
+            await _liveTvService.CheckLogoServersAsync(channels, cancellationToken).ConfigureAwait(false);
+        }
+
         int stride = ChannelNumbering.ComputeStride(channels);
         var newMap = new Dictionary<string, string>(channels.Count);
         var newStats = new Dictionary<string, StreamStatsInfo>(channels.Count);

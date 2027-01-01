@@ -153,6 +153,48 @@ public class XtreamTunerHostTests : IDisposable
     }
 
     [Fact]
+    public async Task GetChannels_GivesAPlaceholder_OnlyForLogosOnAServerThatNeverAnswers()
+    {
+        var config = Plugin.Instance.Configuration;
+        config.EnableLiveTv = true;
+        config.EnableNativeTuner = true;
+        var logos = new[] { "http://silent.test/a.png", "http://missing.test/b.png", "http://refused.test/c.png", "http://half.test/slow.png", "http://half.test/ok.png" };
+        _mockClient
+            .Setup(c => c.GetAllLiveStreamsAsync(It.IsAny<ConnectionInfo>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(logos.Select((logo, i) => new LiveStreamInfo { StreamId = i + 1, Num = i + 1, Name = $"Channel {i}", StreamIcon = logo }).ToList());
+        var handler = new LogoServers();
+        _mockHttpClientFactory.Setup(f => f.CreateClient(It.IsAny<string>())).Returns(() => new HttpClient(handler, false));
+        var paths = new Mock<IServerApplicationPaths>();
+        paths.Setup(p => p.DataPath).Returns(Path.Combine(Path.GetTempPath(), "claude", "test-tuner-config"));
+        var appHost = new Mock<IServerApplicationHost>();
+        appHost.Setup(h => h.GetApiUrlForLocalAccess(It.IsAny<System.Net.IPAddress>(), It.IsAny<bool>())).Returns("http://127.0.0.1:8096");
+        using var service = new LiveTvService(
+            _mockClient.Object,
+            new Mock<IDispatcharrClient>().Object,
+            paths.Object,
+            appHost.Object,
+            NullLogger<LiveTvService>.Instance,
+            new LogoServerChecker(_mockHttpClientFactory.Object, NullLogger<LogoServerChecker>.Instance, TimeSpan.FromMilliseconds(300)));
+        var tuner = new XtreamTunerHost(service, _mockHttpClientFactory.Object, NullLogger<XtreamTunerHost>.Instance);
+
+        // Opening a channel after a restart loads the list this way; it must not ask logo servers.
+        var opening = await tuner.GetChannels(true, CancellationToken.None);
+        handler.Requests.Should().Be(0);
+        opening.Select(c => c.ImageUrl).Should().Equal(logos);
+
+        var refresh = await tuner.GetChannels(false, CancellationToken.None);
+        var expected = logos.Skip(1).Prepend("http://127.0.0.1:8096/XtreamLibrary/ChannelLogo/Placeholder.png").ToList();
+        refresh.Select(c => c.ImageUrl).Should().Equal(expected);
+
+        // Jellyfin replaces the tuner's logos with the ones in the guide.
+        var guide = System.Xml.Linq.XDocument.Parse(await service.GetXmltvEpgAsync(CancellationToken.None));
+        guide.Descendants("icon").Select(i => (string?)i.Attribute("src")).Should().Equal(expected);
+
+        await tuner.GetChannels(false, CancellationToken.None);
+        handler.Requests.Should().Be(logos.Length, "an answer is kept for an hour");
+    }
+
+    [Fact]
     public async Task GetChannels_ReturnsMappedChannels_WhenEnabled()
     {
         var config = Plugin.Instance.Configuration;
@@ -1294,5 +1336,29 @@ public class XtreamTunerHostTests : IDisposable
         config.Providers.Add(new ProviderConfig { BaseUrl = "http://xtream.example.com", IsEnabled = true });
 
         XtreamTunerHost.BuildProxyStreamUrl(config, new LiveStreamInfo { StreamId = 100 }).Should().BeNull();
+    }
+
+    private sealed class LogoServers : HttpMessageHandler
+    {
+        private int _requests;
+
+        public int Requests => _requests;
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Interlocked.Increment(ref _requests);
+            var url = request.RequestUri!.ToString();
+            if (url.Contains("silent", StringComparison.Ordinal) || url.Contains("slow", StringComparison.Ordinal))
+            {
+                await Task.Delay(Timeout.Infinite, cancellationToken);
+            }
+
+            if (url.Contains("refused", StringComparison.Ordinal))
+            {
+                throw new HttpRequestException("Connection refused");
+            }
+
+            return new HttpResponseMessage(url.Contains("missing", StringComparison.Ordinal) ? System.Net.HttpStatusCode.NotFound : System.Net.HttpStatusCode.OK);
+        }
     }
 }

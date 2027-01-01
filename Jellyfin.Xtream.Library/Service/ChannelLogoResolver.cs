@@ -31,6 +31,11 @@ internal static class ChannelLogoResolver
     public const string LogoRoute = "XtreamLibrary/ChannelLogo";
 
     /// <summary>
+    /// Route of the logo for channels whose own logo cannot be fetched.
+    /// </summary>
+    public const string PlaceholderRoute = LogoRoute + "/Placeholder.png";
+
+    /// <summary>
     /// Returns true if the logo value is a local filesystem path rather than an http(s) URL.
     /// </summary>
     /// <param name="icon">The configured logo value.</param>
