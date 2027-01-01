@@ -37,13 +37,18 @@ public static class ChannelOverrideParser
     ///   456=CNN|2                       (rename + channel number)
     ///   789=Sky News|5|http://logo.png  (all fields)
     ///   101=|10|                        (just channel number, keep original name)
-    ///   987=|||sports,news,live         (just tags, comma-separated).
+    ///   987=|||sports,news,live         (just tags, comma-separated)
+    ///   2:123=BBC One                   (only for the second provider).
+    /// Stream ids repeat across providers, so a line can name the provider it is for. A line
+    /// without one applies to every provider, and loses to a line that names this provider.
     /// </summary>
     /// <param name="overridesText">Newline-separated list of overrides.</param>
+    /// <param name="providerIndex">Zero-based index of the provider whose channels are named.</param>
     /// <returns>Dictionary mapping StreamId to ChannelOverride.</returns>
-    public static Dictionary<int, ChannelOverride> Parse(string? overridesText)
+    public static Dictionary<int, ChannelOverride> Parse(string? overridesText, int providerIndex = 0)
     {
         var result = new Dictionary<int, ChannelOverride>();
+        var ownStreamIds = new HashSet<int>();
 
         if (string.IsNullOrWhiteSpace(overridesText))
         {
@@ -67,6 +72,19 @@ public static class ChannelOverrideParser
             }
 
             var streamIdStr = trimmedLine[..eqIndex].Trim();
+            var colonIndex = streamIdStr.IndexOf(':', StringComparison.Ordinal);
+            bool namesProvider = colonIndex >= 0;
+            if (namesProvider)
+            {
+                if (!int.TryParse(streamIdStr[..colonIndex], NumberStyles.None, CultureInfo.InvariantCulture, out var providerNumber)
+                    || providerNumber != providerIndex + 1)
+                {
+                    continue; // Another provider's line, or no provider number
+                }
+
+                streamIdStr = streamIdStr[(colonIndex + 1)..].Trim();
+            }
+
             if (!int.TryParse(streamIdStr, NumberStyles.Integer, CultureInfo.InvariantCulture, out var streamId))
             {
                 continue; // Invalid stream ID
@@ -107,6 +125,15 @@ public static class ChannelOverrideParser
                     .Select(t => t.Trim())
                     .Where(t => !string.IsNullOrWhiteSpace(t))
                     .ToArray();
+            }
+
+            if (namesProvider)
+            {
+                ownStreamIds.Add(streamId);
+            }
+            else if (ownStreamIds.Contains(streamId))
+            {
+                continue; // A line for this provider wins, whichever comes first
             }
 
             result[streamId] = channelOverride;

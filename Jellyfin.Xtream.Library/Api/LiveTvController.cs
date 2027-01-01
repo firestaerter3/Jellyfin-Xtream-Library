@@ -91,7 +91,7 @@ public class LiveTvController : ControllerBase
             return PlainError(StatusCodes.Status400BadRequest, "Live TV is not enabled in plugin settings.");
         }
 
-        if (!HasProviderCredentials(config))
+        if (!HasAnyProviderCredentials(config))
         {
             return PlainError(StatusCodes.Status400BadRequest, "Provider credentials not configured.");
         }
@@ -140,7 +140,7 @@ public class LiveTvController : ControllerBase
             return PlainError(StatusCodes.Status400BadRequest, "EPG is not enabled in plugin settings.");
         }
 
-        if (!HasProviderCredentials(config))
+        if (!HasAnyProviderCredentials(config))
         {
             return PlainError(StatusCodes.Status400BadRequest, "Provider credentials not configured.");
         }
@@ -196,7 +196,7 @@ public class LiveTvController : ControllerBase
             return PlainError(StatusCodes.Status400BadRequest, "Catch-up is not enabled in plugin settings.");
         }
 
-        if (!HasProviderCredentials(config))
+        if (!HasAnyProviderCredentials(config))
         {
             return PlainError(StatusCodes.Status400BadRequest, "Provider credentials not configured.");
         }
@@ -314,12 +314,13 @@ public class LiveTvController : ControllerBase
     /// only the stream ID, so there is no path-traversal surface.
     /// </summary>
     /// <param name="streamId">The channel stream ID.</param>
+    /// <param name="provider">One-based number of the channel's provider.</param>
     /// <returns>The image file, or 404 if there is no local-path override logo for the channel.</returns>
     [HttpGet("ChannelLogo/{streamId:int}")]
     [AllowAnonymous]
     [ProducesResponseType(StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
-    public IActionResult GetChannelLogo([FromRoute] int streamId)
+    public IActionResult GetChannelLogo([FromRoute] int streamId, [FromQuery] int provider = 1)
     {
         var config = Plugin.Instance?.Configuration;
         if (config == null || !IsCallerAllowed(config))
@@ -327,7 +328,7 @@ public class LiveTvController : ControllerBase
             return NotFound();
         }
 
-        var overrides = ChannelOverrideParser.Parse(config.ChannelOverrides);
+        var overrides = ChannelOverrideParser.Parse(config.ChannelOverrides, provider - 1);
         if (!overrides.TryGetValue(streamId, out var channelOverride)
             || string.IsNullOrEmpty(channelOverride.LogoUrl)
             || !ChannelLogoResolver.IsLocalPath(channelOverride.LogoUrl))
@@ -350,11 +351,18 @@ public class LiveTvController : ControllerBase
             return NotFound();
         }
 
+        // Anonymous endpoint: it hands out pictures only, whatever path the setting holds.
         var contentType = GetImageContentType(path);
+        if (contentType == null)
+        {
+            _logger.LogWarning("Channel logo for stream {StreamId} is not an image file: {Path}", streamId, path);
+            return NotFound();
+        }
+
         return PhysicalFile(path, contentType);
     }
 
-    private static string GetImageContentType(string path)
+    private static string? GetImageContentType(string path)
     {
         var ext = System.IO.Path.GetExtension(path).ToLowerInvariant();
         return ext switch
@@ -365,7 +373,9 @@ public class LiveTvController : ControllerBase
             ".webp" => "image/webp",
             ".bmp" => "image/bmp",
             ".svg" => "image/svg+xml",
-            _ => "application/octet-stream",
+            ".avif" => "image/avif",
+            ".ico" => "image/x-icon",
+            _ => null,
         };
     }
 
@@ -435,13 +445,18 @@ public class LiveTvController : ControllerBase
         return allowed;
     }
 
+    // The category and channel pickers ask the first provider, so it is the one that has to be set up.
     private static bool HasProviderCredentials(PluginConfiguration config)
-    {
-        var provider = config.Providers.FirstOrDefault();
-        return provider is not null
+        => HasCredentials(config.Providers.FirstOrDefault());
+
+    // The playlists and the guide cover every provider: a blank first one must not hide the others.
+    private static bool HasAnyProviderCredentials(PluginConfiguration config)
+        => config.Providers.Any(HasCredentials);
+
+    private static bool HasCredentials(ProviderConfig? provider)
+        => provider is not null
             && !string.IsNullOrEmpty(provider.BaseUrl)
             && !string.IsNullOrEmpty(provider.Username);
-    }
 
     // The same answer as a route that does not exist: an empty 404. NotFound() is not that on
     // an [ApiController]: it becomes a ProblemDetails object, which the [Produces] filter on

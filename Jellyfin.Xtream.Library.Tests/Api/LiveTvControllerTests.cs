@@ -138,6 +138,58 @@ public class LiveTvControllerTests : IDisposable
     }
 
     [Fact]
+    public void GetChannelLogo_FileThatIsNotAnImage_ReturnsNotFound()
+    {
+        var tmp = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".xml");
+        File.WriteAllText(tmp, "<secret/>");
+        try
+        {
+            Plugin.Instance.Configuration.ChannelOverrides = "5=Name|1|" + tmp;
+
+            _controller.GetChannelLogo(5).Should().BeOfType<NotFoundResult>();
+        }
+        finally
+        {
+            File.Delete(tmp);
+        }
+    }
+
+    [Fact]
+    public void GetChannelLogo_ServesTheLogoOfTheNamedProvider()
+    {
+        var tmp = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".png");
+        File.WriteAllBytes(tmp, new byte[] { 1 });
+        try
+        {
+            Plugin.Instance.Configuration.ChannelOverrides = "2:5=Name|1|" + tmp;
+
+            _controller.GetChannelLogo(5).Should().BeOfType<NotFoundResult>();
+            _controller.GetChannelLogo(5, provider: 2).Should().BeOfType<PhysicalFileResult>();
+        }
+        finally
+        {
+            File.Delete(tmp);
+        }
+    }
+
+    [Fact]
+    public async Task GetM3UPlaylist_BlankFirstProvider_StillServesTheSecond()
+    {
+        var config = Plugin.Instance.Configuration;
+        config.EnableLiveTv = true;
+        config.PublishLiveTvPlaylists = true;
+        config.Providers =
+        [
+            new ProviderConfig { Name = "blank" },
+            new ProviderConfig { Name = "second", BaseUrl = "http://second.test", Username = "u", Password = "p" },
+        ];
+
+        var result = await _controller.GetM3UPlaylist(CancellationToken.None).ConfigureAwait(true);
+
+        (result as ContentResult)?.Content.Should().NotBe("Provider credentials not configured.");
+    }
+
+    [Fact]
     public void GetChannelLogo_LocalFileMissing_ReturnsNotFound()
     {
         Plugin.Instance.Configuration.ChannelOverrides = "5=Name|1|/nonexistent/path/zzz.png";

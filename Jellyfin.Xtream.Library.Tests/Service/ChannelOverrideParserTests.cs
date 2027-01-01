@@ -327,4 +327,33 @@ public class ChannelOverrideParserTests
     }
 
     #endregion
+
+    [Fact]
+    public void Parse_ALineForOneProvider_IsNotAppliedToAnother()
+    {
+        const string text = "2:5=Second\n7=Everywhere";
+
+        ChannelOverrideParser.Parse(text, providerIndex: 0).Keys.Should().Equal(7);
+        ChannelOverrideParser.Parse(text, providerIndex: 1)[5].Name.Should().Be("Second");
+        ChannelOverrideParser.Parse(text, providerIndex: 1)[7].Name.Should().Be("Everywhere");
+    }
+
+    [Theory]
+    [InlineData("2:5=Own\n5=Shared")]
+    [InlineData("5=Shared\n2:5=Own")]
+    public void Parse_TheLineNamingTheProviderWins_InEitherOrder(string text)
+    {
+        ChannelOverrideParser.Parse(text, providerIndex: 1)[5].Name.Should().Be("Own");
+        ChannelOverrideParser.Parse(text, providerIndex: 0)[5].Name.Should().Be("Shared");
+    }
+
+    [Theory]
+    [InlineData("x:5=A")]
+    [InlineData(":5=A")]
+    [InlineData("0:5=A")]
+    [InlineData("1:=A")]
+    public void Parse_AMalformedProviderNumber_SkipsTheLine(string text)
+    {
+        ChannelOverrideParser.Parse(text, providerIndex: 0).Should().BeEmpty();
+    }
 }

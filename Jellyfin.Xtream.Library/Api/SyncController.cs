@@ -885,7 +885,7 @@ public class SyncController : ControllerBase
         }
     }
 
-    private static string RedactLogLine(string line, PluginConfiguration? config)
+    internal static string RedactLogLine(string line, PluginConfiguration? config)
     {
         var result = line;
 
@@ -928,6 +928,12 @@ public class SyncController : ControllerBase
 
         // Safety-net regex: URLs with embedded credentials
         result = Regex.Replace(result, @"://[^@]+@", "://[REDACTED]@");
+
+        // The host of every URL, and of "(host:port)" in connection errors. The replacements above
+        // only know the providers configured now; the log also names the ones they replaced, and a
+        // separate Dispatcharr address.
+        result = Regex.Replace(result, @"(https?://)[^\s/""'<>),;\\]+", "$1[REDACTED_HOST]", RegexOptions.IgnoreCase);
+        result = Regex.Replace(result, @"\([A-Za-z0-9.\-]*[A-Za-z][A-Za-z0-9.\-]*:\d{1,5}\)", "([REDACTED_HOST])");
 
         // Safety-net regex: IP addresses (with optional port)
         result = Regex.Replace(result, @"\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}(:\d+)?\b", "[REDACTED_IP]");
