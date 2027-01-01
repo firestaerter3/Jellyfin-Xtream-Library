@@ -422,6 +422,7 @@ var XtreamLibraryConfig = (function () {
             document.getElementById('chkEnableEpg').checked = config.EnableEpg !== false;
             document.getElementById('chkPreferPortraitProgramImages').checked = config.PreferPortraitProgramImages !== false;
             document.getElementById('chkIncludeProgramImages').checked = config.IncludeProgramImages !== false;
+            document.getElementById('chkMapGuideCategories').checked = config.MapGuideCategories !== false;
             document.getElementById('selLiveTvOutputFormat').value = config.LiveTvOutputFormat || 'ts';
             document.getElementById('chkIncludeAdultChannels').checked = config.IncludeAdultChannels || false;
             document.getElementById('txtM3UCacheMinutes').value = config.M3UCacheMinutes || 15;
@@ -545,6 +546,7 @@ var XtreamLibraryConfig = (function () {
             config.EnableEpg = document.getElementById('chkEnableEpg').checked;
             config.PreferPortraitProgramImages = document.getElementById('chkPreferPortraitProgramImages').checked;
             config.IncludeProgramImages = document.getElementById('chkIncludeProgramImages').checked;
+            config.MapGuideCategories = document.getElementById('chkMapGuideCategories').checked;
             config.LiveTvOutputFormat = document.getElementById('selLiveTvOutputFormat').value;
             config.IncludeAdultChannels = document.getElementById('chkIncludeAdultChannels').checked;
             config.M3UCacheMinutes = parseInt(document.getElementById('txtM3UCacheMinutes').value) || 15;

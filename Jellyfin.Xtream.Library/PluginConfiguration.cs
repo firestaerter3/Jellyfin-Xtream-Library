@@ -212,6 +212,13 @@ public class PluginConfiguration : BasePluginConfiguration
     public bool IncludeProgramImages { get; set; } = true;
 
     /// <summary>
+    /// Gets or sets a value indicating whether programmes get the English category names Jellyfin
+    /// sorts its Programs tab by, next to the provider's own. A programme without a category gets
+    /// them from the provider category its channel is in.
+    /// </summary>
+    public bool MapGuideCategories { get; set; } = true;
+
+    /// <summary>
     /// Gets or sets a value indicating whether the posters of this plugin's items get a small text
     /// badge in one corner, so they can be told apart from the same title in another library. The
     /// badge is drawn while the image is served; files on disk are never changed.

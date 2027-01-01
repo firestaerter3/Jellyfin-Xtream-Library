@@ -1183,6 +1183,18 @@
                                     stay. Images Jellyfin has already saved are only removed by a Refresh Guide that completes.
                                 </div>
                             </div>
+                            <div class="checkboxContainer checkboxContainer-withDescription">
+                                <label>
+                                    <input is="emby-checkbox" type="checkbox" id="chkMapGuideCategories" name="MapGuideCategories" />
+                                    <span>Sort programs into Movies, Sports, Kids and News</span>
+                                </label>
+                                <div class="fieldDescription checkboxFieldDescription">
+                                    Jellyfin only recognises English category names, so with a guide in another language
+                                    those sections of the Programs tab stay empty. This adds the English name next to the
+                                    provider's own. A program without a category goes by the category its channel is in.
+                                    Run Refresh Guide after changing it.
+                                </div>
+                            </div>
                             <div class="inputContainer">
                                 <label class="inputLabel inputLabelUnfocused" for="selLiveTvOutputFormat">Stream Format</label>
                                 <select is="emby-select" id="selLiveTvOutputFormat" name="LiveTvOutputFormat">

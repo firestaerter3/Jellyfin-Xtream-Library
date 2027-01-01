@@ -55,6 +55,7 @@ public class LiveTvService : IDisposable
     private string? _playlistsDispatcharrState;
     private string? _cachedCatchupM3U;
     private string? _cachedEpgXml;
+    private bool _cachedEpgMapsCategories;
     private DateTime _m3uCacheTime = DateTime.MinValue;
     private DateTime _catchupCacheTime = DateTime.MinValue;
     private DateTime _epgCacheTime = DateTime.MinValue;
@@ -236,6 +237,13 @@ public class LiveTvService : IDisposable
         await _epgLock.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
+            // Saving the settings does not clear this cache, so a guide built the other way goes here.
+            if (_cachedEpgMapsCategories != config.MapGuideCategories)
+            {
+                _cachedEpgMapsCategories = config.MapGuideCategories;
+                _cachedEpgXml = null;
+            }
+
             if (_cachedEpgXml != null && DateTime.UtcNow - _epgCacheTime < TimeSpan.FromMinutes(config.EpgCacheMinutes))
             {
                 _logger.LogDebug("Returning cached XMLTV EPG");
@@ -1409,6 +1417,9 @@ public class LiveTvService : IDisposable
                 }
             }
 
+            var channelSections = config.MapGuideCategories
+                ? await GetChannelSectionsAsync(channels, cancellationToken).ConfigureAwait(false)
+                : new Dictionary<string, IReadOnlyList<string>>();
             var history = new CatchupHistoryCollector(channels, config);
 
             // Prefer upstream XMLTV (preserves category, rating, credits, icon, etc.).
@@ -1438,7 +1449,7 @@ public class LiveTvService : IDisposable
                 foreach (var (providerIndex, upstreamXml) in fragments)
                 {
                     providersWithXml.Add(providerIndex);
-                    var (written, recorded) = AppendUpstreamProgrammes(sb, upstreamXml, idMap, history, providerIndex, config, cancellationToken);
+                    var (written, recorded) = AppendUpstreamProgrammes(sb, upstreamXml, idMap, channelSections, history, providerIndex, config, cancellationToken);
                     passthroughCount += written;
 
                     // Nothing for the visible guide: fall back, or every channel of this provider
@@ -1502,6 +1513,14 @@ public class LiveTvService : IDisposable
                         sb.Append(CultureInfo.InvariantCulture, $"    <desc>{EscapeXml(desc)}</desc>\n");
                     }
 
+                    if (channelSections.TryGetValue(channelId, out var sections))
+                    {
+                        foreach (var section in GuideCategoryMapper.ForProgramme(sections, program.StopTimestamp - program.StartTimestamp, isEpisode: false))
+                        {
+                            sb.Append(CultureInfo.InvariantCulture, $"    <category>{section}</category>\n");
+                        }
+                    }
+
                     sb.AppendLine("  </programme>");
                 }
             }
@@ -1511,6 +1530,29 @@ public class LiveTvService : IDisposable
 
         sb.AppendLine("</tv>");
         return sb.ToString();
+    }
+
+    /// <summary>
+    /// The Jellyfin sections of each channel, by our channel id, from the provider category it is
+    /// in. Channels that fit none are left out.
+    /// </summary>
+    private async Task<Dictionary<string, IReadOnlyList<string>>> GetChannelSectionsAsync(List<LiveStreamInfo> channels, CancellationToken cancellationToken)
+    {
+        var categoryNames = await GetCategoryNameMapAsync(cancellationToken).ConfigureAwait(false);
+        var byCategory = categoryNames.ToDictionary(c => c.Key, c => GuideCategoryMapper.ClassifyChannelCategory(c.Value));
+        var result = new Dictionary<string, IReadOnlyList<string>>();
+        foreach (var channel in channels)
+        {
+            if (!channel.IsAdult
+                && channel.CategoryId is int categoryId
+                && byCategory.TryGetValue(categoryId, out var sections)
+                && sections.Count > 0)
+            {
+                result[XtreamTunerHost.BuildChannelId(channel.ProviderIndex, channel.StreamId)] = sections;
+            }
+        }
+
+        return result;
     }
 
     /// <summary>
@@ -1557,6 +1599,7 @@ public class LiveTvService : IDisposable
         StringBuilder sb,
         string upstreamXml,
         Dictionary<(int ProviderIndex, string EpgChannelId), string> idMap,
+        Dictionary<string, IReadOnlyList<string>> channelSections,
         CatchupHistoryCollector history,
         int providerIndex,
         PluginConfiguration config,
@@ -1663,6 +1706,15 @@ public class LiveTvService : IDisposable
                 }
 
                 element.SetAttributeValue("channel", ourId);
+                if (config.MapGuideCategories)
+                {
+                    GuideCategoryMapper.AddJellyfinCategories(element);
+                    if (channelSections.TryGetValue(ourId, out var sections))
+                    {
+                        GuideCategoryMapper.AddChannelCategories(element, sections, hasStart && hasStop ? stopUnix - startUnix : 0);
+                    }
+                }
+
                 if (!config.IncludeProgramImages)
                 {
                     // Jellyfin keeps a copy of a programme image per programme under
