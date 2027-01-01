@@ -39,6 +39,7 @@ public class LiveTvController : ControllerBase
 
     private readonly LiveTvService _liveTvService;
     private readonly IXtreamClient _client;
+    private readonly GuideRefresher _guideRefresher;
     private readonly ILogger<LiveTvController> _logger;
 
     /// <summary>
@@ -46,14 +47,17 @@ public class LiveTvController : ControllerBase
     /// </summary>
     /// <param name="liveTvService">The Live TV service.</param>
     /// <param name="client">The Xtream API client.</param>
+    /// <param name="guideRefresher">Makes Jellyfin read the guide again.</param>
     /// <param name="logger">The logger instance.</param>
     public LiveTvController(
         LiveTvService liveTvService,
         IXtreamClient client,
+        GuideRefresher guideRefresher,
         ILogger<LiveTvController> logger)
     {
         _liveTvService = liveTvService;
         _client = client;
+        _guideRefresher = guideRefresher;
         _logger = logger;
     }
 
@@ -305,7 +309,14 @@ public class LiveTvController : ControllerBase
     {
         _liveTvService.InvalidateCache();
         _logger.LogInformation("Live TV cache refreshed via API");
-        return Ok(new { Success = true, Message = "Live TV cache invalidated." });
+        bool refreshing = _guideRefresher.RefreshNow();
+        return Ok(new
+        {
+            Success = true,
+            Message = refreshing
+                ? "Live TV cache cleared; Jellyfin is refreshing the guide."
+                : "Live TV cache cleared. No tuner is set up in Jellyfin yet, so there is no guide to refresh.",
+        });
     }
 
     /// <summary>

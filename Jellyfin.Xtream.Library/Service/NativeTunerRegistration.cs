@@ -59,7 +59,7 @@ public sealed class NativeTunerRegistration : IHostedService, IDisposable
     /// ignores it; it is only there to tell that entry from one added by hand.</summary>
     internal const string GuideSourceMarker = "added-by=xtream-library";
 
-    private const string LiveTvConfigKey = "livetv";
+    internal const string LiveTvConfigKey = "livetv";
 
     // XmlTvListingsProvider.Type in Jellyfin.LiveTv, which plugins cannot reference.
     private const string XmlTvType = "xmltv";
@@ -67,7 +67,7 @@ public sealed class NativeTunerRegistration : IHostedService, IDisposable
     private const string EpgPath = "/XtreamLibrary/Epg.xml";
 
     // RefreshGuideScheduledTask.Key in Jellyfin.LiveTv, which plugins cannot reference.
-    private const string RefreshGuideTaskKey = "RefreshGuide";
+    internal const string RefreshGuideTaskKey = "RefreshGuide";
 
     private readonly ITunerHostManager _tunerHostManager;
     private readonly ITaskManager _taskManager;
@@ -279,7 +279,7 @@ public sealed class NativeTunerRegistration : IHostedService, IDisposable
         return (false, false);
     }
 
-    private static bool IsPluginGuideSource(ListingsProviderInfo info)
+    internal static bool IsPluginGuideSource(ListingsProviderInfo info)
         => string.Equals(info.Type, XmlTvType, StringComparison.OrdinalIgnoreCase)
             && info.Path is not null
             && info.Path.Contains(EpgPath, StringComparison.OrdinalIgnoreCase);

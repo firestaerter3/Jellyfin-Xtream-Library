@@ -38,6 +38,7 @@ namespace Jellyfin.Xtream.Library.Tests.Api;
 [Collection("PluginSingletonTests")]
 public class LiveTvControllerTests : IDisposable
 {
+    private readonly Mock<GuideRefresher> _guideRefresher = new(null!, null!, null!);
     private readonly LiveTvService _liveTvService;
     private readonly LiveTvController _controller;
 
@@ -84,7 +85,7 @@ public class LiveTvControllerTests : IDisposable
         appHostMock.Setup(h => h.GetApiUrlForLocalAccess(It.IsAny<System.Net.IPAddress>(), It.IsAny<bool>()))
             .Returns("http://127.0.0.1:8096");
         _liveTvService = new LiveTvService(mockClient.Object, new Mock<IDispatcharrClient>().Object, serverAppPaths.Object, appHostMock.Object, NullLogger<LiveTvService>.Instance);
-        _controller = new LiveTvController(_liveTvService, mockClient.Object, NullLogger<LiveTvController>.Instance);
+        _controller = new LiveTvController(_liveTvService, mockClient.Object, _guideRefresher.Object, NullLogger<LiveTvController>.Instance);
     }
 
     /// <summary>
@@ -94,6 +95,14 @@ public class LiveTvControllerTests : IDisposable
     {
         _liveTvService.Dispose();
         GC.SuppressFinalize(this);
+    }
+
+    [Fact]
+    public void RefreshCache_AlsoRefreshesJellyfinsGuide()
+    {
+        _controller.RefreshCache().Should().BeOfType<OkObjectResult>();
+
+        _guideRefresher.Verify(g => g.RefreshNow(), Times.Once);
     }
 
     [Fact]

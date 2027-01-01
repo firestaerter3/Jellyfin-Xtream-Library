@@ -365,7 +365,7 @@ Once enabled, go to **Dashboard → Live TV** in Jellyfin — the Xtream Library
 | `/XtreamLibrary/CleanSeries` | POST | Delete all Series library content |
 | `/XtreamLibrary/ClearMetadataCache` | POST | Clear metadata lookup cache |
 | `/XtreamLibrary/RewriteGenres` | POST | Apply the genre settings to existing NFOs and their items in Jellyfin (`?dryRun=true&limit=0&scope=All`) |
-| `/XtreamLibrary/LiveTv/RefreshCache` | POST | Refresh Live TV M3U/EPG cache |
+| `/XtreamLibrary/LiveTv/RefreshCache` | POST | Clear the Live TV M3U/EPG cache and refresh Jellyfin's guide |
 | `/XtreamLibrary/LiveTv.m3u` | GET | M3U playlist (no auth; only with Publish Playlists on) |
 | `/XtreamLibrary/Epg.xml` | GET | XMLTV EPG data (no auth) |
 | `/XtreamLibrary/Catchup.m3u` | GET | Catch-up channels M3U (no auth; only with Publish Playlists on) |
