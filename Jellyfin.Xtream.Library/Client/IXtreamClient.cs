@@ -32,6 +32,13 @@ public interface IXtreamClient
     int RequestDelayMs { get; set; }
 
     /// <summary>
+    /// Gets or sets a value indicating whether requests of this client let every other request to
+    /// the same host go first. The library sync turns it on, so opening Live TV or the settings
+    /// page during a sync does not wait behind thousands of catalogue requests.
+    /// </summary>
+    bool YieldsToOthers { get; set; }
+
+    /// <summary>
     /// Gets or sets the maximum number of retries for rate-limited requests.
     /// </summary>
     int MaxRetries { get; set; }

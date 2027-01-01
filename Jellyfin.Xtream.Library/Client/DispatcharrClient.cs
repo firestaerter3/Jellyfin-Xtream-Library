@@ -68,6 +68,9 @@ public class DispatcharrClient : IDispatcharrClient
     public int RequestDelayMs { get; set; }
 
     /// <inheritdoc />
+    public bool YieldsToOthers { get; set; }
+
+    /// <inheritdoc />
     public void Configure(string username, string password)
     {
         // Trimmed for the same reason as ConnectionInfo: whitespace saved with the credential
@@ -268,7 +271,7 @@ public class DispatcharrClient : IDispatcharrClient
                 using var request = new HttpRequestMessage(HttpMethod.Get, url);
                 request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _accessToken);
 
-                await RequestGate.WaitTurnAsync(request.RequestUri!, RequestDelayMs, cancellationToken).ConfigureAwait(false);
+                await RequestGate.WaitTurnAsync(request.RequestUri!, RequestDelayMs, cancellationToken, YieldsToOthers).ConfigureAwait(false);
                 using var response = await _httpClient.SendAsync(request, cancellationToken).ConfigureAwait(false);
 
                 if (response.StatusCode == HttpStatusCode.Unauthorized)
@@ -286,7 +289,7 @@ public class DispatcharrClient : IDispatcharrClient
                     // Retry with new token
                     using var retryRequest = new HttpRequestMessage(HttpMethod.Get, url);
                     retryRequest.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _accessToken);
-                    await RequestGate.WaitTurnAsync(retryRequest.RequestUri!, RequestDelayMs, cancellationToken).ConfigureAwait(false);
+                    await RequestGate.WaitTurnAsync(retryRequest.RequestUri!, RequestDelayMs, cancellationToken, YieldsToOthers).ConfigureAwait(false);
                     using var retryResponse = await _httpClient.SendAsync(retryRequest, cancellationToken).ConfigureAwait(false);
                     retryResponse.EnsureSuccessStatusCode();
                     return await retryResponse.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
@@ -364,7 +367,7 @@ public class DispatcharrClient : IDispatcharrClient
     private async Task<HttpResponseMessage> PostAuthAsync(string url, string payload, CancellationToken cancellationToken)
     {
         var uri = new Uri(url);
-        await RequestGate.WaitTurnAsync(uri, RequestDelayMs, cancellationToken).ConfigureAwait(false);
+        await RequestGate.WaitTurnAsync(uri, RequestDelayMs, cancellationToken, YieldsToOthers).ConfigureAwait(false);
         using var content = new StringContent(payload, Encoding.UTF8, "application/json");
         var response = await _httpClient.PostAsync(uri, content, cancellationToken).ConfigureAwait(false);
         if (response.StatusCode == HttpStatusCode.TooManyRequests)
