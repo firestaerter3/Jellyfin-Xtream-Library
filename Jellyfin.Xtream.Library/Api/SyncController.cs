@@ -21,7 +21,6 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Net.Mime;
-using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -88,6 +87,11 @@ public class SyncController : ControllerBase
         _libraryManager = libraryManager;
         _logger = logger;
     }
+
+    /// <summary>
+    /// Gets or sets how long the clean actions wait for a running sync to stop. Tests shorten it.
+    /// </summary>
+    internal TimeSpan SyncStopTimeout { get; set; } = TimeSpan.FromSeconds(15);
 
     /// <summary>
     /// Safely gets the plugin configuration, returning null if the plugin is not initialized.
@@ -806,7 +810,7 @@ public class SyncController : ControllerBase
     }
 
     /// <summary>
-    /// Deletes all content from the Movies library folder.
+    /// Deletes the files the sync wrote to the Movies library folder. Other files there are kept.
     /// Cancels any running sync first and waits for it to stop.
     /// </summary>
     /// <param name="providerIndex">Zero-based provider index (default: 0).</param>
@@ -820,7 +824,7 @@ public class SyncController : ControllerBase
     }
 
     /// <summary>
-    /// Deletes all content from the Series library folder.
+    /// Deletes the files the sync wrote to the Series library folder. Other files there are kept.
     /// Cancels any running sync first and waits for it to stop.
     /// </summary>
     /// <param name="providerIndex">Zero-based provider index (default: 0).</param>
@@ -935,7 +939,6 @@ public class SyncController : ControllerBase
         return result;
     }
 
-#pragma warning disable CA5351
     private async Task<ActionResult> CleanLibraryFolder(string folderName, int providerIndex = 0)
     {
         var config = TryGetConfig();
@@ -955,10 +958,12 @@ public class SyncController : ControllerBase
 
         // Cancel any running sync and wait for it to stop
         bool wasCancelled = _syncService.CancelSync();
-        if (wasCancelled)
+        // Also when the sync was cancelled earlier and is still winding down: a second press of the
+        // button used to skip the wait and delete under it.
+        if (wasCancelled || _syncService.CurrentProgress.IsRunning)
         {
             _logger.LogInformation("Waiting for running sync to stop before cleaning...");
-            var timeout = DateTime.UtcNow.AddSeconds(15);
+            var timeout = DateTime.UtcNow + SyncStopTimeout;
             while (_syncService.CurrentProgress.IsRunning && DateTime.UtcNow < timeout)
             {
                 await Task.Delay(250).ConfigureAwait(false);
@@ -966,7 +971,11 @@ public class SyncController : ControllerBase
 
             if (_syncService.CurrentProgress.IsRunning)
             {
-                _logger.LogWarning("Sync did not stop within timeout, proceeding with clean anyway");
+                // The sync would go on writing into the folders being emptied, and record what it
+                // wrote as present. Nothing has been deleted yet, so stop here.
+                _syncService.ClearSuppression();
+                _logger.LogWarning("Sync did not stop within the timeout, nothing was deleted");
+                return Conflict(new { Success = false, Message = "The running sync did not stop in time, so nothing was deleted. Wait for it to finish and try again." });
             }
             else
             {
@@ -979,20 +988,23 @@ public class SyncController : ControllerBase
         try
         {
             int deleted = 0;
+            int foldersKept = 0;
             if (System.IO.Directory.Exists(folderPath))
             {
-                var strms = System.IO.Directory.GetFiles(folderPath, "*.strm", System.IO.SearchOption.AllDirectories);
-                deleted = strms.Length;
-                await ForceDeleteDirectoryContentsAsync(folderPath).ConfigureAwait(false);
-                _logger.LogInformation("Deleted {Count} items from {Path}", deleted, folderPath);
+                (deleted, foldersKept) = StrmSyncService.DeleteSyncedFiles(
+                    folderPath,
+                    episodes: string.Equals(folderName, "Series", System.StringComparison.Ordinal));
+                _logger.LogInformation("Deleted {Count} items from {Path}, kept {Kept} folders that hold other files", deleted, folderPath, foldersKept);
             }
 
-            // Clear snapshots for this provider so next sync starts fresh
-            if (!string.IsNullOrEmpty(provider.BaseUrl))
+            // Clear snapshots so the next sync starts fresh. Providers that share this library path
+            // lost their files too, and their snapshots would claim those are still there.
+            for (int i = 0; i < config.Providers.Count; i++)
             {
-                var urlHashBytes = MD5.HashData(Encoding.UTF8.GetBytes(provider.BaseUrl));
-                var providerKey = $"{providerIndex}-{Convert.ToHexString(urlHashBytes)[..8].ToLowerInvariant()}";
-                _snapshotService.ClearAllSnapshots(providerKey);
+                if (i == providerIndex || StrmSyncService.SharingProviders(config.Providers, provider).Contains(config.Providers[i]))
+                {
+                    _snapshotService.ClearAllSnapshots(SnapshotService.BuildProviderKey(i, config.Providers[i].BaseUrl));
+                }
             }
 
             // Also clear the legacy "0-legacy" key for the first provider (migration compat)
@@ -1005,7 +1017,8 @@ public class SyncController : ControllerBase
             return Ok(new
             {
                 Success = true,
-                Message = $"Deleted {deleted} {label}. Snapshots cleared. Press Sync to repopulate.",
+                Message = $"Deleted {deleted} {label}. Snapshots cleared. Press Sync to repopulate."
+                    + (foldersKept > 0 ? $" {foldersKept} folders were kept because they hold other files." : string.Empty),
                 Deleted = deleted,
             });
         }
@@ -1015,7 +1028,6 @@ public class SyncController : ControllerBase
             return BadRequest(new { Success = false, Message = $"Failed to clean {folderName} library: {ex.Message}" });
         }
     }
-#pragma warning restore CA5351
 
     /// <summary>
     /// Computes library statistics by counting matched and unmatched content folders
@@ -1086,42 +1098,6 @@ public class SyncController : ControllerBase
         return name.Contains("[tmdbid-", StringComparison.OrdinalIgnoreCase) ||
                name.Contains("[tvdbid-", StringComparison.OrdinalIgnoreCase) ||
                YearInParensRegex.IsMatch(name);
-    }
-
-    private static async Task ForceDeleteDirectoryContentsAsync(string directoryPath)
-    {
-        var di = new System.IO.DirectoryInfo(directoryPath);
-
-        foreach (var file in di.EnumerateFiles("*", System.IO.SearchOption.AllDirectories))
-        {
-            try
-            {
-                StrmSyncService.DeleteSidecar(file.FullName);
-            }
-            catch (System.IO.IOException)
-            {
-                // Retry once after a brief delay (file watcher may release handle)
-                await Task.Delay(50).ConfigureAwait(false);
-                StrmSyncService.DeleteSidecar(file.FullName);
-            }
-        }
-
-        // Delete subdirectories bottom-up (deepest first)
-        foreach (var dir in di.EnumerateDirectories("*", System.IO.SearchOption.AllDirectories)
-            .OrderByDescending(d => d.FullName.Length))
-        {
-            try
-            {
-                if (dir.Exists && dir.GetFileSystemInfos().Length == 0)
-                {
-                    dir.Delete();
-                }
-            }
-            catch (System.IO.IOException)
-            {
-                // Best effort - directory may still have locked files
-            }
-        }
     }
 }
 
