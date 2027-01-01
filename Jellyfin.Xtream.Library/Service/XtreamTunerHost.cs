@@ -256,13 +256,38 @@ public class XtreamTunerHost : ITunerHost
         return Task.FromResult(new List<TunerHostInfo>());
     }
 
-    private async Task EnsureChannelsLoadedAsync(CancellationToken cancellationToken)
+    internal async Task EnsureChannelsLoadedAsync(CancellationToken cancellationToken)
     {
         if (_cachedChannels == null)
         {
             _logger.LogInformation("Channel cache empty (first use after restart), fetching channels from Dispatcharr");
             await GetChannels(true, cancellationToken).ConfigureAwait(false);
         }
+    }
+
+    /// <summary>
+    /// Works out which provider channel a Live TV guide channel is.
+    /// <para>
+    /// The external id of a guide channel is the one this host handed out, which Jellyfin may have
+    /// remapped to <c>hdhr_&lt;number&gt;</c>. The channel number is tried when the id alone does not say.
+    /// </para>
+    /// </summary>
+    /// <param name="externalId">The external id of the guide channel.</param>
+    /// <param name="number">The channel number shown in the guide.</param>
+    /// <param name="providerIndex">The provider index.</param>
+    /// <param name="streamId">The Xtream stream id.</param>
+    /// <returns>True when the channel belongs to this host.</returns>
+    internal bool TryResolveGuideChannel(string? externalId, string? number, out int providerIndex, out int streamId)
+    {
+        providerIndex = 0;
+        streamId = 0;
+        if (!string.IsNullOrEmpty(externalId) && TryParseChannelId(externalId, out providerIndex, out streamId))
+        {
+            return true;
+        }
+
+        return !string.IsNullOrEmpty(number)
+            && TryParseChannelId(JellyfinTunerPrefix + number, out providerIndex, out streamId);
     }
 
     private bool TryParseChannelId(string channelId, out int providerIndex, out int streamId)

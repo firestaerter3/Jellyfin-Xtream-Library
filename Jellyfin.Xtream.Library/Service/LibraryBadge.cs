@@ -27,8 +27,9 @@ namespace Jellyfin.Xtream.Library.Service;
 /// </summary>
 /// <remarks>
 /// Only the Primary image of a movie, series, season or episode whose path lies under one of the
-/// plugin's own <c>Movies</c> or <c>Series</c> folders gets a badge, and only for the item types
-/// switched on in the settings. The check is a path comparison, so it
+/// plugin's own <c>Movies</c> or <c>Series</c> folders, or under a folder listed in
+/// <see cref="PluginConfiguration.LibraryBadgeExtraFolders"/>, gets a badge, and only for the item
+/// types switched on in the settings. The check is a path comparison, so it
 /// costs nothing for the other images the server serves.
 /// </remarks>
 internal static class LibraryBadge
@@ -134,7 +135,8 @@ internal static class LibraryBadge
 
     /// <summary>
     /// Returns the folders whose items get the badge: <c>Movies</c> and <c>Series</c> under every
-    /// provider's library path. Seasons and episodes lie under <c>Series</c>.
+    /// provider's library path, and the extra folders from the settings. Seasons and episodes lie
+    /// under <c>Series</c>.
     /// </summary>
     /// <param name="config">The plugin configuration.</param>
     /// <returns>The folders, without a trailing separator.</returns>
@@ -151,6 +153,23 @@ internal static class LibraryBadge
 
             roots.Add(Path.TrimEndingDirectorySeparator(Path.Combine(libraryPath, "Movies")));
             roots.Add(Path.TrimEndingDirectorySeparator(Path.Combine(libraryPath, "Series")));
+        }
+
+        foreach (var line in (config.LibraryBadgeExtraFolders ?? string.Empty)
+            .Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            // A relative path would depend on the server's working directory, and the root of a disk
+            // would put the badge on every library.
+            if (!Path.IsPathFullyQualified(line))
+            {
+                continue;
+            }
+
+            string folder = Path.TrimEndingDirectorySeparator(Path.GetFullPath(line));
+            if (!string.Equals(folder, Path.GetPathRoot(folder), PathComparison))
+            {
+                roots.Add(folder);
+            }
         }
 
         return roots;

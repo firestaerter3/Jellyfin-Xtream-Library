@@ -43,15 +43,19 @@ public class PluginServiceRegistrator : IPluginServiceRegistrator
         serviceCollection.AddSingleton<LiveTvService>();
         serviceCollection.AddSingleton<ITunerHost, XtreamTunerHost>();
         serviceCollection.AddSingleton<CatchupEpgCache>();
+        serviceCollection.AddSingleton<CatchupStreamProber>();
+        serviceCollection.AddSingleton<CatchupLookup>();
 
         // Registered whatever the settings say, and gated at runtime in IsEnabledFor. Skipping the
         // registration instead would have Jellyfin delete the channel and everything under it on
         // the next scan, taking watched state with it (GitHub #108).
         serviceCollection.AddSingleton<IChannel, XtreamCatchupChannel>();
         serviceCollection.AddSingleton<IScheduledTask, SyncLibraryTask>();
+        serviceCollection.AddSingleton<IScheduledTask, CleanCatchupItemsTask>();
         serviceCollection.AddHostedService<Service.BetaChannelManager>();
         serviceCollection.AddHostedService<Service.NativeTunerRegistration>();
         serviceCollection.AddHostedService<Service.NativeTunerWarmup>();
+        serviceCollection.AddHostedService<CatchupFolderGateInstaller>();
 
         // Always wrapped, and gated at runtime by EnableLibraryBadge, so switching the badge on or
         // off needs no restart. With the badge off the wrapper only passes calls through.

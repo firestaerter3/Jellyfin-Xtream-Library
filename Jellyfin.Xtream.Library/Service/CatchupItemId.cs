@@ -31,11 +31,17 @@ namespace Jellyfin.Xtream.Library.Service;
 /// A programme id carries its own time window rather than a position in some list, so playback
 /// never depends on a later EPG fetch returning the same programmes in the same order.
 /// </para>
+/// <para>
+/// A day id carries its date for the same reason. It used to carry the number of days before
+/// today, so every day Jellyfin reused the same folder for another date, and programmes of the
+/// earlier date could stay listed in it.
+/// </para>
 /// </summary>
 public static class CatchupItemId
 {
     private const string Prefix = "xcu";
     private const char Separator = '|';
+    private const string DayFormat = "yyyyMMdd";
 
     /// <summary>
     /// Builds the id of a channel folder.
@@ -51,10 +57,12 @@ public static class CatchupItemId
     /// </summary>
     /// <param name="providerIndex">Index into the configured providers.</param>
     /// <param name="streamId">Xtream live stream id.</param>
-    /// <param name="daysAgo">Days before today. Zero is today.</param>
+    /// <param name="day">The calendar day in the server's zone.</param>
     /// <returns>The encoded id.</returns>
-    public static string ForDay(int providerIndex, int streamId, int daysAgo)
-        => string.Create(CultureInfo.InvariantCulture, $"{Prefix}|d|{providerIndex}|{streamId}|{daysAgo}");
+    public static string ForDay(int providerIndex, int streamId, DateOnly day)
+        => string.Create(
+            CultureInfo.InvariantCulture,
+            $"{Prefix}|d|{providerIndex}|{streamId}|{day.ToString(DayFormat, CultureInfo.InvariantCulture)}");
 
     /// <summary>
     /// Builds the id of a single programme.
@@ -105,16 +113,18 @@ public static class CatchupItemId
         switch (parts[1])
         {
             case "c" when parts.Length == 4:
-                parsed = new CatchupItemRef(CatchupItemKind.Channel, providerIndex, streamId, 0, 0, 0);
+                parsed = new CatchupItemRef(CatchupItemKind.Channel, providerIndex, streamId, default, 0, 0);
                 return true;
 
             case "d" when parts.Length == 5:
-                if (!TryParseInt(parts[4], out int daysAgo) || daysAgo < 0)
+                // The number of days an older version wrote here is refused, not converted. Which
+                // date it meant depends on when it was written, so any answer could be the wrong day.
+                if (!DateOnly.TryParseExact(parts[4], DayFormat, CultureInfo.InvariantCulture, DateTimeStyles.None, out var day))
                 {
                     return false;
                 }
 
-                parsed = new CatchupItemRef(CatchupItemKind.Day, providerIndex, streamId, daysAgo, 0, 0);
+                parsed = new CatchupItemRef(CatchupItemKind.Day, providerIndex, streamId, day, 0, 0);
                 return true;
 
             case "p" when parts.Length == 6:
@@ -130,12 +140,38 @@ public static class CatchupItemId
                     return false;
                 }
 
-                parsed = new CatchupItemRef(CatchupItemKind.Programme, providerIndex, streamId, 0, startUnix, stopUnix);
+                parsed = new CatchupItemRef(CatchupItemKind.Programme, providerIndex, streamId, default, startUnix, stopUnix);
                 return true;
 
             default:
                 return false;
         }
+    }
+
+    /// <summary>
+    /// Recognises a day folder id from before the date was in it: <c>xcu|d|provider|stream|days</c>.
+    /// <para>
+    /// Only for removing such a folder. Which date it stood for cannot be told, so the result names
+    /// the channel it belongs to and nothing more.
+    /// </para>
+    /// </summary>
+    /// <param name="id">The id to look at.</param>
+    /// <param name="channel">The channel the folder belongs to, or default when this returns false.</param>
+    /// <returns>True when the id is a well formed old day id.</returns>
+    public static bool TryParseOldDay(string? id, out CatchupItemRef channel)
+    {
+        channel = default;
+        var parts = id?.Split(Separator);
+        if (parts is not { Length: 5 }
+            || !string.Equals(parts[0], Prefix, StringComparison.Ordinal)
+            || !string.Equals(parts[1], "d", StringComparison.Ordinal)
+            || parts[4].Length > 3
+            || !int.TryParse(parts[4], NumberStyles.None, CultureInfo.InvariantCulture, out _))
+        {
+            return false;
+        }
+
+        return TryParse(string.Join(Separator, Prefix, "c", parts[2], parts[3]), out channel);
     }
 
     private static bool TryParseInt(string value, out int result)

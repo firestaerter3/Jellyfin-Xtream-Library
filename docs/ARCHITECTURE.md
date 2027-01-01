@@ -44,6 +44,7 @@ Jellyfin.Xtream.Library/
 │   ├── BetaChannelManager.cs   # Pure decision logic for beta repo entry
 │   └── BetaChannelManager.HostedService.cs  # IHostedService wiring
 ├── Tasks/
+│   ├── CleanCatchupItemsTask.cs # Removes catch-up items the archive no longer covers
 │   └── SyncLibraryTask.cs      # Scheduled task wrapper
 ├── Configuration/
 │   └── Web/                    # Embedded web UI (config.html/js)
@@ -74,6 +75,7 @@ Jellyfin.Xtream.Library/
   - `IDispatcharrClient` → `DispatcharrClient` (HttpClient)
   - `StrmSyncService` (Singleton)
   - `IScheduledTask` → `SyncLibraryTask` (Singleton)
+  - `IScheduledTask` → `CleanCatchupItemsTask` (Singleton)
   - `BetaChannelManager` (IHostedService)
 
 ### BetaChannelManager

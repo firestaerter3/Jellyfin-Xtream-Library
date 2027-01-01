@@ -118,6 +118,7 @@ function fixture() {
         LibraryBadgeOnSeries: false,
         LibraryBadgeOnSeasons: false,
         LibraryBadgeOnEpisodes: false,
+        LibraryBadgeExtraFolders: '/config/curated\n/config/other',
         // Not on the page at all; it has to survive because saveConfig starts from the stored copy.
         SomeFieldThePageNeverShows: 'kept',
     };

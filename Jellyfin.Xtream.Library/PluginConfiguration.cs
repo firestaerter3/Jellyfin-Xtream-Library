@@ -250,6 +250,13 @@ public class PluginConfiguration : BasePluginConfiguration
     public bool LibraryBadgeOnEpisodes { get; set; } = true;
 
     /// <summary>
+    /// Gets or sets folders outside the plugin's own library whose items get the library badge too,
+    /// one full path per line. For copies of this plugin's items in another library. Anything that
+    /// is not a full path is ignored, and so is the root of a disk.
+    /// </summary>
+    public string LibraryBadgeExtraFolders { get; set; } = string.Empty;
+
+    /// <summary>
     /// Gets or sets the M3U playlist cache duration in minutes.
     /// </summary>
     public int M3UCacheMinutes { get; set; } = 15;

@@ -13,6 +13,8 @@
 // You should have received a copy of the GNU General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
+using System;
+
 namespace Jellyfin.Xtream.Library.Service;
 
 /// <summary>
@@ -39,13 +41,13 @@ public enum CatchupItemKind
 /// <param name="Kind">What the id points at.</param>
 /// <param name="ProviderIndex">Index into the configured providers.</param>
 /// <param name="StreamId">Xtream live stream id of the channel.</param>
-/// <param name="DaysAgo">Days before today, for <see cref="CatchupItemKind.Day"/>.</param>
+/// <param name="Day">The calendar day in the server's zone, for <see cref="CatchupItemKind.Day"/>.</param>
 /// <param name="StartUnix">Programme start, UTC unix seconds.</param>
 /// <param name="StopUnix">Programme stop, UTC unix seconds.</param>
 public readonly record struct CatchupItemRef(
     CatchupItemKind Kind,
     int ProviderIndex,
     int StreamId,
-    int DaysAgo,
+    DateOnly Day,
     long StartUnix,
     long StopUnix);

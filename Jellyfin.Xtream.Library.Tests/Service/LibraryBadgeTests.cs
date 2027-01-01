@@ -38,6 +38,8 @@ public sealed class LibraryBadgeTests : IDisposable
 {
     private const string Library = "/config/xtream-library";
 
+    private const string Extra = "/config/curated";
+
     private readonly string _dir = Path.Combine(Path.GetTempPath(), "badge-tests-" + Guid.NewGuid().ToString("N"));
 
     public LibraryBadgeTests()
@@ -100,6 +102,49 @@ public sealed class LibraryBadgeTests : IDisposable
         var roots = LibraryBadge.LibraryRoots(Config(true, libraryPath: Library + "/"));
 
         LibraryBadge.AppliesTo(BaseItemKind.Movie, Library + "/Movies/Film/Film.strm", ImageType.Primary, roots).Should().BeTrue();
+    }
+
+    [Theory]
+    [InlineData(BaseItemKind.Movie, Extra + "/Movies/Film (2020)/Film (2020).strm", true)]
+    [InlineData(BaseItemKind.Series, Extra + "/Series/Show (2019)", true)]
+    [InlineData(BaseItemKind.Movie, Extra + "/Film (2020).strm", true)]
+    [InlineData(BaseItemKind.Movie, Library + "/Movies/Film (2020)/Film (2020).strm", true)]
+    [InlineData(BaseItemKind.Movie, Extra + "-old/Movies/Film (2020)/Film (2020).strm", false)]
+    [InlineData(BaseItemKind.Movie, Extra + ".bak/Movies/Film (2020)/Film (2020).strm", false)]
+    [InlineData(BaseItemKind.Movie, "/media/movies/Film (2020)/Film (2020).mkv", false)]
+    [InlineData(BaseItemKind.Movie, "/media" + Extra + "/Film (2020)/Film (2020).mkv", false)]
+    [InlineData(BaseItemKind.Movie, Extra, false)]
+    public void AnExtraFolderGetsTheBadgeForWhatLiesUnderItOnly(BaseItemKind kind, string path, bool expected)
+    {
+        var config = Config(true);
+        config.LibraryBadgeExtraFolders = Extra;
+
+        LibraryBadge.AppliesTo(kind, path, ImageType.Primary, LibraryBadge.LibraryRoots(config)).Should().Be(expected);
+    }
+
+    [Fact]
+    public void WithoutExtraFoldersOnlyThePluginFoldersCount()
+    {
+        new PluginConfiguration().LibraryBadgeExtraFolders.Should().BeEmpty();
+
+        LibraryBadge.LibraryRoots(Config(true)).Should().Equal(Library + "/Movies", Library + "/Series");
+    }
+
+    [Theory]
+    [InlineData("  " + Extra + "/  \r\n\n/config/other//", Extra + "|/config/other")]
+    [InlineData("/config/a/../curated", Extra)]
+    [InlineData("/", "")]
+    [InlineData("//", "")]
+    [InlineData("/config/..", "")]
+    [InlineData("curated", "")]
+    [InlineData("./curated", "")]
+    [InlineData(" \n ", "")]
+    [InlineData(null, "")]
+    public void ExtraFoldersAreOneFullPathPerLineAndNeverTheWholeDisk(string? setting, string expected)
+    {
+        var config = new PluginConfiguration { LibraryBadgeExtraFolders = setting! };
+
+        string.Join('|', LibraryBadge.LibraryRoots(config)).Should().Be(expected);
     }
 
     [Fact]
@@ -257,6 +302,25 @@ public sealed class LibraryBadgeTests : IDisposable
         (await processor.ProcessImage(Options(new Series { Path = Library + "/Series/Show" }))).Path.Should().NotBe(poster);
         (await processor.ProcessImage(Options(new Season { Path = Library + "/Series/Show/Season 1" }))).Path.Should().NotBe(poster);
         (await processor.ProcessImage(Options(new Episode { Path = Library + "/Series/Show/Season 1/Show S01E01.strm" }))).Path.Should().NotBe(poster);
+    }
+
+    [Fact]
+    public async Task AnExtraFolderIsDrawnAndTaggedWithoutARestart()
+    {
+        string poster = Poster();
+        var config = Config(enabled: true);
+        var (processor, _) = Wrapper(poster, () => config);
+        var copy = new Movie { Path = Extra + "/Movies/Film (2020)/Film (2020).strm" };
+        var primary = new ItemImageInfo { Type = ImageType.Primary, Path = "/posters/poster.jpg" };
+
+        (await processor.ProcessImage(Options(copy))).Path.Should().Be(poster);
+        processor.GetImageCacheTag(copy, primary).Should().Be("0123456789abcdef0123456789abcdef");
+
+        config.LibraryBadgeExtraFolders = Extra;
+
+        (await processor.ProcessImage(Options(copy))).Path.Should().NotBe(poster);
+        processor.GetImageCacheTag(copy, primary).Should().NotBe("0123456789abcdef0123456789abcdef");
+        (await processor.ProcessImage(Options(new Movie { Path = "/media/movies/Film/Film.mkv" }))).Path.Should().Be(poster);
     }
 
     [Theory]

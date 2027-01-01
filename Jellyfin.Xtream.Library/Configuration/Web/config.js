@@ -405,6 +405,7 @@ var XtreamLibraryConfig = (function () {
             document.getElementById('chkLibraryBadgeOnSeries').checked = config.LibraryBadgeOnSeries !== false;
             document.getElementById('chkLibraryBadgeOnSeasons').checked = config.LibraryBadgeOnSeasons !== false;
             document.getElementById('chkLibraryBadgeOnEpisodes').checked = config.LibraryBadgeOnEpisodes !== false;
+            document.getElementById('txtLibraryBadgeExtraFolders').value = config.LibraryBadgeExtraFolders || '';
             document.getElementById('chkUseBetaChannel').checked = config.UseBetaChannel === true;
             document.getElementById('txtMetadataParallelism').value = config.MetadataParallelism || 3;
 
@@ -528,6 +529,7 @@ var XtreamLibraryConfig = (function () {
             config.LibraryBadgeOnSeries = document.getElementById('chkLibraryBadgeOnSeries').checked;
             config.LibraryBadgeOnSeasons = document.getElementById('chkLibraryBadgeOnSeasons').checked;
             config.LibraryBadgeOnEpisodes = document.getElementById('chkLibraryBadgeOnEpisodes').checked;
+            config.LibraryBadgeExtraFolders = document.getElementById('txtLibraryBadgeExtraFolders').value;
             config.UseBetaChannel = document.getElementById('chkUseBetaChannel').checked;
             config.MetadataParallelism = parseInt(document.getElementById('txtMetadataParallelism').value) || 3;
 

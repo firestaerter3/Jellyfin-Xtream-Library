@@ -133,6 +133,102 @@ public class CatchupPlannerTests
         (longDay.ToUtc - longDay.FromUtc).Should().Be(TimeSpan.FromHours(25));
     }
 
+    // ---- LocalDay and the day folder id ----
+
+    private static DateTimeOffset At(string iso) => DateTimeOffset.Parse(iso, System.Globalization.CultureInfo.InvariantCulture);
+
+    private static string DayId(int daysAgo, string now) =>
+        CatchupItemId.ForDay(0, 12, CatchupPlanner.LocalDay(daysAgo, Amsterdam, At(now)));
+
+    [Fact]
+    public void ADayKeepsItsFolderIdWhenItStopsBeingToday()
+    {
+        // Two minutes around local midnight. The id used to carry "days ago", so the folder that
+        // held the programmes of the 14th became the folder of the 15th.
+        DayId(1, "2026-07-15T00:01:00+02:00").Should().Be(DayId(0, "2026-07-14T23:59:00+02:00"));
+        DayId(6, "2026-07-20T12:00:00+02:00").Should().Be(DayId(0, "2026-07-14T12:00:00+02:00"));
+    }
+
+    [Fact]
+    public void AnotherDayGetsAnotherFolderId()
+    {
+        DayId(0, "2026-07-15T00:01:00+02:00").Should().NotBe(DayId(0, "2026-07-14T23:59:00+02:00"));
+        Enumerable.Range(0, 30).Select(daysAgo => DayId(daysAgo, "2026-07-15T12:00:00+02:00")).Should().OnlyHaveUniqueItems();
+    }
+
+    [Theory]
+    [InlineData("2026-03-30T00:30:00+02:00", "2026-03-29")]    // yesterday had 23 hours
+    [InlineData("2026-10-25T23:30:00+01:00", "2026-10-24")]    // today has 25 hours
+    [InlineData("2026-10-26T00:30:00+01:00", "2026-10-25")]    // yesterday had 25 hours
+    public void YesterdayIsTheDateBefore_AcrossAClockChange(string now, string expected)
+    {
+        // Subtracting 24 hours instead gives the 28th on the first line and the 25th on the second.
+        CatchupPlanner.LocalDay(1, Amsterdam, At(now))
+            .Should().Be(DateOnly.Parse(expected, System.Globalization.CultureInfo.InvariantCulture));
+    }
+
+    [Fact]
+    public void AFolderIdLeadsToTheSameWindowOnEveryDayItIsOpened()
+    {
+        CatchupItemId.TryParse(DayId(0, "2026-03-29T12:00:00+02:00"), out var parsed).Should().BeTrue();
+
+        var window = CatchupPlanner.DayWindowUtc(parsed.Day, Amsterdam);
+
+        window.Should().Be(CatchupPlanner.DayWindowUtc(0, Amsterdam, At("2026-03-29T12:00:00+02:00")));
+        window.Should().Be(CatchupPlanner.DayWindowUtc(3, Amsterdam, At("2026-04-01T12:00:00+02:00")));
+        (window.ToUtc - window.FromUtc).Should().Be(TimeSpan.FromHours(23));
+    }
+
+    // ---- IsDayOffered and IsInArchive ----
+
+    [Theory]
+    [InlineData("2026-07-15", true)]     // today
+    [InlineData("2026-07-09", true)]     // the oldest of seven folders
+    [InlineData("2026-07-08", false)]    // was offered yesterday
+    [InlineData("2026-07-16", false)]    // tomorrow
+    public void OnlyTheDaysInTheListAreOffered(string day, bool expected)
+    {
+        // Jellyfin can keep an old day folder. Opening it must list nothing.
+        CatchupPlanner.IsDayOffered(
+            DateOnly.Parse(day, System.Globalization.CultureInfo.InvariantCulture),
+            7,
+            Amsterdam,
+            At("2026-07-15T12:00:00+02:00")).Should().Be(expected);
+    }
+
+    [Theory]
+    [InlineData("2026-07-07T23:59:00+02:00", false)]
+    [InlineData("2026-07-08T00:00:00+02:00", true)]
+    [InlineData("2026-07-14T20:00:00+02:00", true)]
+    public void AProgrammeFromBeforeTheArchiveIsNotPlayed(string start, bool expected)
+    {
+        CatchupPlanner.IsInArchive(Unix(start), 7, Amsterdam, At("2026-07-15T12:00:00+02:00")).Should().Be(expected);
+    }
+
+    [Fact]
+    public void ADayOf23HoursDoesNotCutOffTheLastHour()
+    {
+        // The clock went forward on 29 March, so ten past midnight is 23 hours and 10 minutes after the last midnight.
+        var now = At("2026-03-30T00:10:00+02:00");
+
+        CatchupPlanner.IsInArchive(now.AddHours(-23.8).ToUnixTimeSeconds(), 1, Amsterdam, now).Should().BeTrue();
+        CatchupPlanner.IsInArchive(now.AddHours(-24.2).ToUnixTimeSeconds(), 1, Amsterdam, now).Should().BeFalse();
+    }
+
+    [Fact]
+    public void EveryListedProgrammeIsInTheArchive()
+    {
+        // The listing and the check before playback must not disagree. The hardest case is a
+        // programme that runs into the oldest day, late in the evening, with a clock change since.
+        var now = At("2026-10-29T23:59:00+01:00");
+        var (from, to) = CatchupPlanner.DayWindowUtc(CatchupPlanner.LocalDay(6, Amsterdam, now), Amsterdam);
+        var p = Programme(from.AddMinutes(-30).ToUnixTimeSeconds(), from.AddMinutes(30).ToUnixTimeSeconds());
+
+        CatchupPlanner.ProgrammesInWindow([p], from, to, now, CatchupPlanner.ArchiveHorizonUtc(7, Amsterdam, now))
+            .Should().ContainSingle();
+        CatchupPlanner.IsInArchive(p.StartTimestamp, 7, Amsterdam, now).Should().BeTrue();
+    }
+
     // ---- ProgrammesInWindow ----
 
     private static readonly DateTimeOffset Now = DateTimeOffset.Parse("2026-07-15T12:00:00Z", System.Globalization.CultureInfo.InvariantCulture);

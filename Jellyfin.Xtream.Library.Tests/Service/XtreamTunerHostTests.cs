@@ -89,6 +89,23 @@ public class XtreamTunerHostTests : IDisposable
 
     #region Properties
 
+    [Theory]
+    [InlineData("xtream_4711", null, 0, 4711)]
+    [InlineData("xtream_2_4711", null, 2, 4711)]
+    [InlineData("nonsense", null, 0, -1)]
+    [InlineData(null, null, 0, -1)]
+    public void TryResolveGuideChannel_ReadsTheOwnIdFormats(string? externalId, string? number, int expectedProvider, int expectedStream)
+    {
+        bool found = _tunerHost.TryResolveGuideChannel(externalId, number, out int provider, out int stream);
+
+        found.Should().Be(expectedStream >= 0);
+        if (found)
+        {
+            provider.Should().Be(expectedProvider);
+            stream.Should().Be(expectedStream);
+        }
+    }
+
     [Fact]
     public void Name_ReturnsXtreamLibrary()
     {
