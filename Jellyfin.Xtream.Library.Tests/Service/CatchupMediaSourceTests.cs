@@ -12,6 +12,7 @@
 using System;
 using FluentAssertions;
 using Jellyfin.Xtream.Library.Service;
+using MediaBrowser.Model.Entities;
 using MediaBrowser.Model.MediaInfo;
 using Xunit;
 
@@ -20,7 +21,7 @@ namespace Jellyfin.Xtream.Library.Tests.Service;
 public class CatchupMediaSourceTests
 {
     private static readonly CatchupItemRef OneHour =
-        new(CatchupItemKind.Programme, 0, 4711, 0, 1_700_000_000, 1_700_003_600);
+        new(CatchupItemKind.Programme, 0, 4711, default, 1_700_000_000, 1_700_003_600);
 
     [Fact]
     public void ItIsNotAnInfiniteStream()
@@ -40,10 +41,11 @@ public class CatchupMediaSourceTests
     }
 
     [Fact]
-    public void ItCarriesNoPlaceholderStreams()
+    public void ItCarriesNoPlaceholderStreamsWhenNothingWasProbed()
     {
-        // The live path invents a video and an audio entry to skip probing. Doing that here makes
-        // Jellyfin skip the probe as well, and a finite file is cheap to probe properly.
+        // The live path invents a video and an audio entry to skip probing. No guessed entries
+        // here: with no probe result the list stays empty and Jellyfin finds out for itself where
+        // it can.
         var source = XtreamCatchupChannel.BuildMediaSource("id", "http://host/x.ts", OneHour);
         source.MediaStreams.Should().BeNullOrEmpty();
         source.SupportsProbing.Should().BeTrue();
@@ -54,8 +56,29 @@ public class CatchupMediaSourceTests
     {
         var source = XtreamCatchupChannel.BuildMediaSource("id", "http://host/x.ts", OneHour);
         source.Protocol.Should().Be(MediaProtocol.Http);
-        source.Container.Should().Be("mpegts");
         source.IsRemote.Should().BeTrue();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void TheContainerIsNamedTs_SoJellyfinFixesCopiedAacForFmp4(bool probed)
+    {
+        // EncodingHelper adds -bsf:a aac_adtstoasc only for a source container of ts, aac or hls.
+        // With "mpegts" ffmpeg stops on copied AAC in fMP4 segments. The same with and without a
+        // probe result: the probe must not bring another container name with it.
+        var streams = probed
+            ? new[]
+            {
+                new MediaStream { Type = MediaStreamType.Video, Index = -1, Codec = "h264" },
+                new MediaStream { Type = MediaStreamType.Audio, Index = -1, Codec = "aac" },
+            }
+            : null;
+
+        var source = XtreamCatchupChannel.BuildMediaSource("id", "http://host/x.ts", OneHour, streams);
+
+        source.Container.Should().Be("ts");
+        source.MediaStreams.Should().HaveCount(probed ? 2 : 0);
     }
 
     [Fact]

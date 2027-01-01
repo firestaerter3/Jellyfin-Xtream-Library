@@ -735,16 +735,27 @@ public class LiveTvService : IDisposable
     /// <returns>Channels the provider keeps an archive for.</returns>
     internal async Task<IReadOnlyList<LiveStreamInfo>> GetCatchupCapableChannelsAsync(CancellationToken cancellationToken)
     {
+        var stored = await GetStoredCatchupChannelsAsync(cancellationToken).ConfigureAwait(false);
+        return stored
+            ?? CatchupPlanner.CatchupChannels(await GetFilteredChannelsAsync(cancellationToken).ConfigureAwait(false));
+    }
+
+    /// <summary>
+    /// The catch-up capable channels from the stored snapshot only, without asking the provider.
+    /// </summary>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The channels, or null when there is no snapshot of the current providers.</returns>
+    internal async Task<IReadOnlyList<LiveStreamInfo>?> GetStoredCatchupChannelsAsync(CancellationToken cancellationToken)
+    {
         var config = Plugin.Instance.Configuration;
 
-        List<LiveStreamInfo>? channels = null;
         try
         {
             var snapshot = await LoadChannelSnapshotAsync(cancellationToken).ConfigureAwait(false);
             var stored = snapshot?.ToChannels();
             if (stored is { Count: > 0 } && snapshot!.MatchesProviders(BuildProviderFingerprints(config)))
             {
-                channels = ApplyRenderTimeFilters(stored, config);
+                return CatchupPlanner.CatchupChannels(ApplyRenderTimeFilters(stored, config));
             }
         }
         catch (OperationCanceledException)
@@ -753,11 +764,10 @@ public class LiveTvService : IDisposable
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "Could not read the Live TV channel snapshot for catch-up; asking the provider");
+            _logger.LogWarning(ex, "Could not read the Live TV channel snapshot for catch-up");
         }
 
-        channels ??= await GetFilteredChannelsAsync(cancellationToken).ConfigureAwait(false);
-        return CatchupPlanner.CatchupChannels(channels);
+        return null;
     }
 
     internal async Task<List<LiveStreamInfo>> GetFilteredChannelsAsync(CancellationToken cancellationToken)

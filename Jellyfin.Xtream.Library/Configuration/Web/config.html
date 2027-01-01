@@ -484,6 +484,12 @@
                                 </label>
                                 <div class="fieldDescription checkboxFieldDescription">Episode images are landscape; the badge is sized to the shorter side, so it looks the same as on a poster.</div>
                             </div>
+                            <div class="inputContainer">
+                                <label class="inputLabel inputLabelUnfocused" for="txtLibraryBadgeExtraFolders">Also show the badge in these folders</label>
+                                <textarea is="emby-textarea" id="txtLibraryBadgeExtraFolders" rows="2"
+                                          placeholder="/config/my-copies" style="width: 100%; font-family: monospace;"></textarea>
+                                <div class="fieldDescription">Only needed when you copy items of this plugin to another library. One full path per line, as the server sees it; everything under it gets the badge. Leave empty for only this plugin's own folders.</div>
+                            </div>
                         </div>
 
                         <div class="verticalSection">

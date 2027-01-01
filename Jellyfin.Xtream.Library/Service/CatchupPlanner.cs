@@ -63,6 +63,43 @@ public static class CatchupPlanner
         => Math.Max(0, Math.Min(configuredCatchupDays, tvArchiveDuration));
 
     /// <summary>
+    /// The calendar day a number of days before today, in the given zone.
+    /// <para>
+    /// Counted in dates, not in blocks of 24 hours, so a day of 23 or 25 hours is neither skipped
+    /// nor returned twice.
+    /// </para>
+    /// </summary>
+    /// <param name="daysAgo">Days before today. Zero is today.</param>
+    /// <param name="zone">The zone whose calendar day is meant, normally the server's.</param>
+    /// <param name="nowUtc">The current instant.</param>
+    /// <returns>The date.</returns>
+    public static DateOnly LocalDay(int daysAgo, TimeZoneInfo zone, DateTimeOffset nowUtc)
+    {
+        ArgumentNullException.ThrowIfNull(zone);
+
+        var localNow = TimeZoneInfo.ConvertTime(nowUtc, zone);
+        return DateOnly.FromDateTime(localNow.DateTime).AddDays(-Math.Max(0, daysAgo));
+    }
+
+    /// <summary>
+    /// Whether a day is one of the day folders a channel offers now.
+    /// <para>
+    /// Jellyfin can keep a day folder longer than the channel offers it, and a client can still
+    /// show yesterday's list just after midnight.
+    /// </para>
+    /// </summary>
+    /// <param name="day">The day asked for.</param>
+    /// <param name="dayCount">Result of <see cref="DayCount"/>.</param>
+    /// <param name="zone">The zone whose calendar day is meant.</param>
+    /// <param name="nowUtc">The current instant.</param>
+    /// <returns>True from today back to the oldest day folder.</returns>
+    public static bool IsDayOffered(DateOnly day, int dayCount, TimeZoneInfo zone, DateTimeOffset nowUtc)
+    {
+        int age = LocalDay(0, zone, nowUtc).DayNumber - day.DayNumber;
+        return age >= 0 && age < dayCount;
+    }
+
+    /// <summary>
     /// The UTC instants bounding one calendar day, as the server's own clock sees that day.
     /// <para>
     /// A day folder has to mean the day a viewer had, not a UTC day, otherwise the evening's
@@ -76,11 +113,19 @@ public static class CatchupPlanner
     /// <param name="nowUtc">The current instant.</param>
     /// <returns>Start inclusive, end exclusive.</returns>
     public static (DateTimeOffset FromUtc, DateTimeOffset ToUtc) DayWindowUtc(int daysAgo, TimeZoneInfo zone, DateTimeOffset nowUtc)
+        => DayWindowUtc(LocalDay(daysAgo, zone, nowUtc), zone);
+
+    /// <summary>
+    /// The UTC instants bounding the given calendar day.
+    /// </summary>
+    /// <param name="day">The calendar day.</param>
+    /// <param name="zone">The zone whose calendar day is meant, normally the server's.</param>
+    /// <returns>Start inclusive, end exclusive.</returns>
+    public static (DateTimeOffset FromUtc, DateTimeOffset ToUtc) DayWindowUtc(DateOnly day, TimeZoneInfo zone)
     {
         ArgumentNullException.ThrowIfNull(zone);
 
-        var localNow = TimeZoneInfo.ConvertTime(nowUtc, zone);
-        var localMidnight = localNow.Date.AddDays(-Math.Max(0, daysAgo));
+        var localMidnight = day.ToDateTime(TimeOnly.MinValue);
 
         var from = ToUtcInstant(localMidnight, zone);
         var to = ToUtcInstant(localMidnight.AddDays(1), zone);
@@ -137,9 +182,31 @@ public static class CatchupPlanner
     /// <param name="dayCount">Result of <see cref="DayCount"/>.</param>
     /// <param name="zone">The zone whose calendar day is meant.</param>
     /// <param name="nowUtc">The current instant.</param>
-    /// <returns>Midnight local time, <paramref name="dayCount"/> days back, as a UTC instant.</returns>
+    /// <returns>Midnight local time, <paramref name="dayCount"/> days back, as a UTC instant. Never
+    /// later than that many times 24 hours ago: a day of 23 hours would otherwise cut off the last hour.</returns>
     public static DateTimeOffset ArchiveHorizonUtc(int dayCount, TimeZoneInfo zone, DateTimeOffset nowUtc)
-        => DayWindowUtc(Math.Max(0, dayCount), zone, nowUtc).FromUtc;
+    {
+        var days = Math.Max(0, dayCount);
+        var midnight = DayWindowUtc(days, zone, nowUtc).FromUtc;
+        var rolling = nowUtc.ToUniversalTime().AddDays(-days);
+        return midnight < rolling ? midnight : rolling;
+    }
+
+    /// <summary>
+    /// Whether the provider can still have the recording of a programme.
+    /// <para>
+    /// Uses the archive the provider reports, not the <c>CatchupDays</c> setting: that one limits
+    /// what is listed, not what can be played. Same day boundary as the listing, so nothing that
+    /// is listed is ever refused.
+    /// </para>
+    /// </summary>
+    /// <param name="startUnix">Programme start, UTC unix seconds.</param>
+    /// <param name="tvArchiveDuration">Days of archive the provider reports for the channel.</param>
+    /// <param name="zone">The zone whose calendar day is meant.</param>
+    /// <param name="nowUtc">The current instant.</param>
+    /// <returns>False when the programme began before the archive does.</returns>
+    public static bool IsInArchive(long startUnix, int tvArchiveDuration, TimeZoneInfo zone, DateTimeOffset nowUtc)
+        => startUnix >= ArchiveHorizonUtc(tvArchiveDuration, zone, nowUtc).ToUnixTimeSeconds();
 
     /// <summary>
     /// Evenly sized blocks covering one day, for a channel whose provider sends no guide.

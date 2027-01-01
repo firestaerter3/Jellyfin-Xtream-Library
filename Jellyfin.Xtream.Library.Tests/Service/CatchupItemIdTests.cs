@@ -8,6 +8,7 @@
 // GitHub #108. Jellyfin hands a folder id straight back to us with no context, so the id has to
 // carry everything needed to answer the browse and, for a programme, to build the stream URL.
 
+using System;
 using FluentAssertions;
 using Jellyfin.Xtream.Library.Service;
 using Xunit;
@@ -28,10 +29,22 @@ public class CatchupItemIdTests
     [Fact]
     public void DayId_RoundTrips()
     {
-        CatchupItemId.TryParse(CatchupItemId.ForDay(0, 12, 3), out var parsed).Should().BeTrue();
+        CatchupItemId.TryParse(CatchupItemId.ForDay(0, 12, new DateOnly(2026, 7, 5)), out var parsed).Should().BeTrue();
         parsed.Kind.Should().Be(CatchupItemKind.Day);
         parsed.StreamId.Should().Be(12);
-        parsed.DaysAgo.Should().Be(3);
+        parsed.Day.Should().Be(new DateOnly(2026, 7, 5));
+    }
+
+    [Theory]
+    [InlineData("xcu|d|0|12|0")]
+    [InlineData("xcu|d|0|12|3")]
+    [InlineData("xcu|d|0|12|30")]
+    public void ADayIdFromBeforeTheDateWasInItIsRefused(string id)
+    {
+        // Jellyfin still holds these after an upgrade. Which date "3 days ago" meant depends on
+        // when the id was written, so converting it could list another day's programmes.
+        CatchupItemId.TryParse(id, out var parsed).Should().BeFalse();
+        parsed.Kind.Should().Be(CatchupItemKind.None);
     }
 
     [Fact]
@@ -52,7 +65,7 @@ public class CatchupItemIdTests
     public void TheThreeKindsAreNotConfusedForEachOther()
     {
         CatchupItemId.TryParse(CatchupItemId.ForChannel(0, 5), out var channel).Should().BeTrue();
-        CatchupItemId.TryParse(CatchupItemId.ForDay(0, 5, 0), out var day).Should().BeTrue();
+        CatchupItemId.TryParse(CatchupItemId.ForDay(0, 5, new DateOnly(2026, 7, 5)), out var day).Should().BeTrue();
         CatchupItemId.TryParse(CatchupItemId.ForProgramme(0, 5, 10, 20), out var programme).Should().BeTrue();
 
         channel.Kind.Should().Be(CatchupItemKind.Channel);
@@ -68,10 +81,11 @@ public class CatchupItemIdTests
     [InlineData("xcu|c")]
     [InlineData("xcu|z|0|5")]                 // unknown kind
     [InlineData("xcu|c|0|5|extra")]           // too many parts for a channel
-    [InlineData("xcu|d|0|5")]                 // day missing its day number
+    [InlineData("xcu|d|0|5")]                 // day missing its date
     [InlineData("xcu|c|nope|5")]              // provider index not a number
     [InlineData("xcu|c|-1|5")]                // negative provider index
-    [InlineData("xcu|d|0|5|-2")]              // negative days ago
+    [InlineData("xcu|d|0|5|-2")]              // negative days ago, from an older version
+    [InlineData("xcu|d|0|5|20260231")]        // a date that does not exist
     [InlineData("xcu|p|0|5|100")]             // programme missing its stop
     public void AnythingMalformedOrForeignIsRefusedRatherThanThrowing(string? id)
     {
