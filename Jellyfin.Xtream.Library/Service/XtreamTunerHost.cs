@@ -256,7 +256,7 @@ public class XtreamTunerHost : ITunerHost
         return Task.FromResult(new List<TunerHostInfo>());
     }
 
-    private async Task EnsureChannelsLoadedAsync(CancellationToken cancellationToken)
+    internal async Task EnsureChannelsLoadedAsync(CancellationToken cancellationToken)
     {
         if (_cachedChannels == null)
         {

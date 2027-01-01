@@ -97,10 +97,22 @@ public class CatchupLookup
             return null;
         }
 
-        if (_libraryManager.GetItemById(guideChannelId) is not LiveTvChannel guideChannel
-            || !host.TryResolveGuideChannel(guideChannel.ExternalId, guideChannel.Number, out int providerIndex, out int streamId))
+        if (_libraryManager.GetItemById(guideChannelId) is not LiveTvChannel guideChannel)
         {
             return null;
+        }
+
+        int providerIndex;
+        int streamId;
+        if (!host.TryResolveGuideChannel(guideChannel.ExternalId, guideChannel.Number, out providerIndex, out streamId))
+        {
+            // A channel Jellyfin has renumbered is found by its number, which the host only knows
+            // once it has loaded its channels. After a restart that has not happened yet.
+            await host.EnsureChannelsLoadedAsync(cancellationToken).ConfigureAwait(false);
+            if (!host.TryResolveGuideChannel(guideChannel.ExternalId, guideChannel.Number, out providerIndex, out streamId))
+            {
+                return null;
+            }
         }
 
         var archive = (await _liveTvService.GetCatchupCapableChannelsAsync(cancellationToken).ConfigureAwait(false))
@@ -144,19 +156,24 @@ public class CatchupLookup
             return null;
         }
 
-        var pickedDay = DateOnly.FromDateTime(
-            TimeZoneInfo.ConvertTime(DateTimeOffset.FromUnixTimeSeconds(picked.Value.StartUnix), zone).DateTime);
+        // A programme over midnight is listed under both days, and Jellyfin keeps the item under
+        // whichever folder it filled last, so both are tried.
+        var pickedDays = new[] { picked.Value.StartUnix, picked.Value.StopUnix }
+            .Select(u => DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(DateTimeOffset.FromUnixTimeSeconds(u), zone).DateTime))
+            .Distinct()
+            .ToList();
         var programmeId = CatchupItemId.ForProgramme(providerIndex, streamId, picked.Value.StartUnix, picked.Value.StopUnix);
 
         // Walk down to the programme so that Jellyfin creates the items on the way.
-        var libraryChannelId = XtreamCatchupChannel.LibraryId(_libraryManager);
-        var channelFolder = await ChildAsync(libraryChannelId, Guid.Empty, CatchupItemId.ForChannel(providerIndex, streamId), cancellationToken).ConfigureAwait(false);
-        var dayFolder = channelFolder is { } c
-            ? await ChildAsync(libraryChannelId, c, CatchupItemId.ForDay(providerIndex, streamId, pickedDay), cancellationToken).ConfigureAwait(false)
-            : null;
-        var item2 = dayFolder is { } d
-            ? await ChildAsync(libraryChannelId, d, programmeId, cancellationToken).ConfigureAwait(false)
-            : null;
+        var item2 = await WalkDaysAsync(providerIndex, streamId, pickedDays, programmeId, cancellationToken).ConfigureAwait(false);
+
+        if (item2 == null)
+        {
+            // The archive has it but Jellyfin's cached listing of the day may be older than the
+            // programme. Drop the cached listings and walk once more.
+            XtreamCatchupChannel.InvalidateListings();
+            item2 = await WalkDaysAsync(providerIndex, streamId, pickedDays, programmeId, cancellationToken).ConfigureAwait(false);
+        }
 
         if (item2 == null)
         {
@@ -166,6 +183,32 @@ public class CatchupLookup
         }
 
         return item2;
+    }
+
+    private async Task<Guid?> WalkDaysAsync(int providerIndex, int streamId, IReadOnlyList<DateOnly> days, string programmeId, CancellationToken cancellationToken)
+    {
+        foreach (var day in days)
+        {
+            var found = await WalkAsync(providerIndex, streamId, day, programmeId, cancellationToken).ConfigureAwait(false);
+            if (found != null)
+            {
+                return found;
+            }
+        }
+
+        return null;
+    }
+
+    private async Task<Guid?> WalkAsync(int providerIndex, int streamId, DateOnly day, string programmeId, CancellationToken cancellationToken)
+    {
+        var libraryChannelId = XtreamCatchupChannel.LibraryId(_libraryManager);
+        var channelFolder = await ChildAsync(libraryChannelId, Guid.Empty, CatchupItemId.ForChannel(providerIndex, streamId), cancellationToken).ConfigureAwait(false);
+        var dayFolder = channelFolder is { } c
+            ? await ChildAsync(libraryChannelId, c, CatchupItemId.ForDay(providerIndex, streamId, day), cancellationToken).ConfigureAwait(false)
+            : null;
+        return dayFolder is { } d
+            ? await ChildAsync(libraryChannelId, d, programmeId, cancellationToken).ConfigureAwait(false)
+            : null;
     }
 
     private async Task<Guid?> ChildAsync(Guid libraryChannelId, Guid parentId, string externalId, CancellationToken cancellationToken)

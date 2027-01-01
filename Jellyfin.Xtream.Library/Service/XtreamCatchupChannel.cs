@@ -53,6 +53,7 @@ public class XtreamCatchupChannel : IChannel, IDisableMediaSourceDisplay, IRequi
     internal const string ChannelName = "Xtream Catch-up";
 
     private readonly LiveTvService _liveTvService;
+    private static int _listingEpoch;
     private readonly CatchupEpgCache _epgCache;
     private readonly CatchupStreamProber _prober;
     private readonly ILogger<XtreamCatchupChannel> _logger;
@@ -138,8 +139,19 @@ public class XtreamCatchupChannel : IChannel, IDisableMediaSourceDisplay, IRequi
         var config = Plugin.Instance.Configuration;
         return string.Create(
             CultureInfo.InvariantCulture,
-            $"{CatchupPlanner.LocalDay(0, TimeZoneInfo.Local, DateTimeOffset.UtcNow):yyyyMMdd}-{config.CatchupDays}");
+            $"{CatchupPlanner.LocalDay(0, TimeZoneInfo.Local, DateTimeOffset.UtcNow):yyyyMMdd}-{config.CatchupDays}-{Volatile.Read(ref _listingEpoch)}");
     }
+
+    /// <summary>
+    /// Makes Jellyfin list every catch-up folder again the next time it is asked.
+    /// <para>
+    /// Jellyfin keeps a folder's listing for three hours and offers no way to drop it. The lookup
+    /// calls this when the archive has a programme that the cached listing does not, so that a
+    /// programme which ended a moment ago is found. It changes the cache key, so the old files are
+    /// simply never read again; Jellyfin's own cache cleanup removes them.
+    /// </para>
+    /// </summary>
+    public static void InvalidateListings() => Interlocked.Increment(ref _listingEpoch);
 
     /// <inheritdoc />
     public Task<DynamicImageResponse> GetChannelImage(ImageType type, CancellationToken cancellationToken)
