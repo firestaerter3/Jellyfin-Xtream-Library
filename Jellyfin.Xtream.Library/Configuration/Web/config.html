@@ -1422,6 +1422,15 @@
                                     the entry and keeps your watched history; removing the plugin deletes it.
                                 </div>
                             </div>
+                            <div class="checkboxContainer checkboxContainer-withDescription">
+                                <label class="emby-checkbox-label">
+                                    <input is="emby-checkbox" type="checkbox" id="chkUseSortableCatchupDayNames" name="UseSortableCatchupDayNames" />
+                                    <span>Use sortable dates (yyyy-MM-dd) for catch-up day folders</span>
+                                </label>
+                                <div class="fieldDescription checkboxFieldDescription">
+                                    Formats day folders as <code>yyyy-MM-dd (ddd)</code> so Jellyfin sorts them chronologically by default instead of alphabetically by weekday name.
+                                </div>
+                            </div>
                             <div class="inputContainer">
                                 <label class="inputLabel inputLabelUnfocused" for="txtCatchupBlockMinutes">Block Length Where There Is No Guide (minutes)</label>
                                 <input is="emby-input" type="number" id="txtCatchupBlockMinutes" name="CatchupBlockMinutes"

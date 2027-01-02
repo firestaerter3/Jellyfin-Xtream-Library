@@ -139,7 +139,7 @@ public class XtreamCatchupChannel : IChannel, IDisableMediaSourceDisplay, IRequi
         var config = Plugin.Instance.Configuration;
         return string.Create(
             CultureInfo.InvariantCulture,
-            $"{CatchupPlanner.LocalDay(0, TimeZoneInfo.Local, DateTimeOffset.UtcNow):yyyyMMdd}-{config.CatchupDays}-{Volatile.Read(ref _listingEpoch)}");
+            $"{CatchupPlanner.LocalDay(0, TimeZoneInfo.Local, DateTimeOffset.UtcNow):yyyyMMdd}-{config.CatchupDays}-{config.UseSortableCatchupDayNames}-{Volatile.Read(ref _listingEpoch)}");
     }
 
     /// <summary>
@@ -423,13 +423,19 @@ public class XtreamCatchupChannel : IChannel, IDisableMediaSourceDisplay, IRequi
         for (int daysAgo = 0; daysAgo < days; daysAgo++)
         {
             var day = CatchupPlanner.LocalDay(daysAgo, zone, now);
+            var (from, _) = CatchupPlanner.DayWindowUtc(day, zone);
             var label = day.ToString("ddd d MMM", CultureInfo.CurrentCulture);
+            var name = config.UseSortableCatchupDayNames
+                ? (daysAgo == 0 ? $"{day:yyyy-MM-dd} (Today, {day:ddd})" : $"{day:yyyy-MM-dd} ({day:ddd})")
+                : (daysAgo == 0 ? $"Today, {label}" : label);
 
             items.Add(new ChannelItemInfo
             {
                 Id = CatchupItemId.ForDay(reference.ProviderIndex, reference.StreamId, day),
-                Name = daysAgo == 0 ? $"Today, {label}" : label,
+                Name = name,
                 Type = ChannelItemType.Folder,
+                DateCreated = from.UtcDateTime,
+                PremiereDate = from.UtcDateTime,
             });
         }
 
