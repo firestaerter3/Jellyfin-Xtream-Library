@@ -139,7 +139,7 @@ public class XtreamCatchupChannel : IChannel, IDisableMediaSourceDisplay, IRequi
         var config = Plugin.Instance.Configuration;
         return string.Create(
             CultureInfo.InvariantCulture,
-            $"{CatchupPlanner.LocalDay(0, TimeZoneInfo.Local, DateTimeOffset.UtcNow):yyyyMMdd}-{config.CatchupDays}-{Volatile.Read(ref _listingEpoch)}");
+            $"{CatchupPlanner.LocalDay(0, TimeZoneInfo.Local, DateTimeOffset.UtcNow):yyyyMMdd}-{config.CatchupDays}-{config.UseSortableCatchupDayNames}-{Volatile.Read(ref _listingEpoch)}");
     }
 
     /// <summary>

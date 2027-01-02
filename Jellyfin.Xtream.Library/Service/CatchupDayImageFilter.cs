@@ -14,9 +14,13 @@
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 using System;
+using System.Collections.Generic;
 using System.Linq;
-using System.Text.RegularExpressions;
 using System.Threading.Tasks;
+using Jellyfin.Data.Enums;
+using Jellyfin.Database.Implementations.Enums;
+using MediaBrowser.Controller.Entities;
+using MediaBrowser.Controller.Library;
 using MediaBrowser.Model.Dto;
 using MediaBrowser.Model.Entities;
 using MediaBrowser.Model.Querying;
@@ -27,12 +31,34 @@ namespace Jellyfin.Xtream.Library.Service;
 
 /// <summary>
 /// Strips Jellyfin's auto-generated folder collage (<see cref="ImageType.Primary"/>) from
-/// catch-up day folders (<c>YYYY-MM-DD (...)</c>) and sorts day folder lists newest-first
-/// (Today at the top) while keeping channel logos and programme thumbnails intact.
+/// verified Xtream catch-up day folders and sorts day folder lists newest-first (Today at the top)
+/// before pagination while keeping unrelated folders, channel logos, and programme thumbnails intact.
 /// </summary>
-public class CatchupDayImageFilter : IAsyncResultFilter
+public class CatchupDayImageFilter : IAsyncActionFilter, IAsyncResultFilter
 {
-    private static readonly Regex _dayFolderName = new(@"^\d{4}-\d{2}-\d{2}\s*\(", RegexOptions.Compiled);
+    private readonly ILibraryManager _libraryManager;
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="CatchupDayImageFilter"/> class.
+    /// </summary>
+    /// <param name="libraryManager">The library manager used to verify catch-up item ownership.</param>
+    public CatchupDayImageFilter(ILibraryManager libraryManager)
+    {
+        _libraryManager = libraryManager;
+    }
+
+    /// <inheritdoc />
+    public Task OnActionExecutionAsync(ActionExecutingContext context, ActionExecutionDelegate next)
+    {
+        if (Plugin.Instance?.Configuration?.UseSortableCatchupDayNames == true
+            && TryGetParentFolderId(context.ActionArguments, out var parentFolderId)
+            && IsCatchupChannelFolder(_libraryManager.GetItemById(parentFolderId)))
+        {
+            ApplyNewestFirstSort(context.ActionArguments);
+        }
+
+        return next();
+    }
 
     /// <inheritdoc />
     public Task OnResultExecutionAsync(ResultExecutingContext context, ResultExecutionDelegate next)
@@ -40,20 +66,60 @@ public class CatchupDayImageFilter : IAsyncResultFilter
         if (context.Result is ObjectResult { Value: QueryResult<BaseItemDto> result }
             && result.Items is not null)
         {
-            StripDayFolderPrimaryImages(result);
+            bool sortUnpaged = Plugin.Instance?.Configuration?.UseSortableCatchupDayNames == true;
+            StripDayFolderPrimaryImages(
+                result,
+                id => id != Guid.Empty && IsCatchupDayFolder(_libraryManager.GetItemById(id)),
+                sortUnpaged);
         }
 
         return next();
     }
 
-    internal static void StripDayFolderPrimaryImages(QueryResult<BaseItemDto> result)
+    internal static bool IsCatchupDayFolder(BaseItem? item)
+        => item is not null
+            && item.ChannelId != Guid.Empty
+            && CatchupItemId.TryParse(item.ExternalId, out var parsed)
+            && parsed.Kind == CatchupItemKind.Day;
+
+    internal static bool IsCatchupChannelFolder(BaseItem? item)
+        => item is not null
+            && item.ChannelId != Guid.Empty
+            && CatchupItemId.TryParse(item.ExternalId, out var parsed)
+            && parsed.Kind == CatchupItemKind.Channel;
+
+    internal static void ApplyNewestFirstSort(IDictionary<string, object?> actionArguments)
+    {
+        if (!actionArguments.TryGetValue("sortBy", out var sortByArg))
+        {
+            return;
+        }
+
+        var existingSortBy = sortByArg as IEnumerable<ItemSortBy>;
+        var sortList = existingSortBy?.ToList();
+        if (sortList is { Count: > 0 } && !sortList.All(s => s == ItemSortBy.SortName))
+        {
+            return;
+        }
+
+        actionArguments["sortBy"] = new[] { ItemSortBy.SortName };
+        if (actionArguments.ContainsKey("sortOrder"))
+        {
+            actionArguments["sortOrder"] = new[] { SortOrder.Descending };
+        }
+    }
+
+    internal static void StripDayFolderPrimaryImages(
+        QueryResult<BaseItemDto> result,
+        Func<Guid, bool> isCatchupDayFolder,
+        bool sortUnpagedDayFoldersNewestFirst = true)
     {
         bool allDayFolders = result.Items.Count > 1;
         foreach (var item in result.Items)
         {
             bool isDayFolder = item.IsFolder == true
-                && !string.IsNullOrEmpty(item.Name)
-                && _dayFolderName.IsMatch(item.Name);
+                && item.Id != Guid.Empty
+                && isCatchupDayFolder(item.Id);
 
             if (!isDayFolder)
             {
@@ -68,11 +134,31 @@ public class CatchupDayImageFilter : IAsyncResultFilter
             }
         }
 
-        if (allDayFolders)
+        // Only sort in memory when the entire list is present; sorting a single page breaks order across pages.
+        if (sortUnpagedDayFoldersNewestFirst
+            && allDayFolders
+            && result.TotalRecordCount == result.Items.Count)
         {
             result.Items = result.Items
                 .OrderByDescending(i => i.Name, StringComparer.Ordinal)
                 .ToArray();
         }
+    }
+
+    private static bool TryGetParentFolderId(IDictionary<string, object?> actionArguments, out Guid parentFolderId)
+    {
+        foreach (var key in new[] { "parentId", "folderId" })
+        {
+            if (actionArguments.TryGetValue(key, out var raw)
+                && raw is Guid guid
+                && guid != Guid.Empty)
+            {
+                parentFolderId = guid;
+                return true;
+            }
+        }
+
+        parentFolderId = Guid.Empty;
+        return false;
     }
 }
