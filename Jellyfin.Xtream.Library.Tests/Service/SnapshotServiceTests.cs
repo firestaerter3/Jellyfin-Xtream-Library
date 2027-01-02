@@ -340,6 +340,17 @@ public class SnapshotServiceTests : IDisposable
             SnapshotService.CalculateConfigFingerprint(b));
     }
 
+    [Fact]
+    public void CalculateConfigFingerprint_DiffersWhenSkipUnmatchedMoviesChanges()
+    {
+        var a = new ProviderConfig { SkipUnmatchedMovies = false };
+        var b = new ProviderConfig { SkipUnmatchedMovies = true };
+
+        Assert.NotEqual(
+            SnapshotService.CalculateConfigFingerprint(a),
+            SnapshotService.CalculateConfigFingerprint(b));
+    }
+
     private static ContentSnapshot CreateTestSnapshot()
     {
         var snapshot = new ContentSnapshot

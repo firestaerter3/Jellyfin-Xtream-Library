@@ -879,6 +879,18 @@
                                     status, favourites and resume points for your movies are lost. Your series files
                                     are not touched.
                                 </div>
+                            <div class="checkboxContainer checkboxContainer-withDescription">
+                                <label class="emby-checkbox-label">
+                                    <input is="emby-checkbox" type="checkbox" id="chkSkipUnmatchedMovies" name="SkipUnmatchedMovies" />
+                                    <span>Skip movies without a TMDB match</span>
+                                </label>
+                                <div class="fieldDescription checkboxFieldDescription">
+                                    Skip creating STRM files for movies that have no provider TMDB id, manual override,
+                                    or automatic TMDB lookup match. Existing unmatched folders are also left unprotected
+                                    so orphan cleanup can remove them. Useful when an IPTV provider includes unmatchable
+                                    entries or TV specials inside VOD categories.
+                                </div>
+                            </div>
                             </div>
                             <div id="versionLanguageSettings">
                                 <div class="inputContainer">

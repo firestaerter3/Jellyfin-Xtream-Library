@@ -488,6 +488,21 @@ public class MetadataLookupServiceTests
     }
 
     [Fact]
+    public async Task LookupMovieTmdbIdAsync_PropagatesSearchFailure()
+    {
+        InitPlugin(new PluginConfiguration { EnableMetadataLookup = true, FallbackToYearlessLookup = false, LibraryPath = string.Empty });
+        var mockProvider = new Mock<IProviderManager>();
+        mockProvider
+            .Setup(pm => pm.GetRemoteSearchResults<Movie, MovieInfo>(It.IsAny<RemoteSearchQuery<MovieInfo>>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new System.Net.Http.HttpRequestException("TMDB unavailable"));
+        var svc = new MetadataLookupService(mockProvider.Object, new MetadataCache(NullLogger<MetadataCache>.Instance), NullLogger<MetadataLookupService>.Instance);
+
+        var act = () => svc.LookupMovieTmdbIdAsync("Movie", 2001, null, null, CancellationToken.None);
+
+        await act.Should().ThrowAsync<System.Net.Http.HttpRequestException>();
+    }
+
+    [Fact]
     public async Task LookupSeriesTvdbIdAsync_MatchFoundByFallback_IsReusedFromCacheOnNextRun()
     {
         InitPlugin(new PluginConfiguration { EnableMetadataLookup = true, FallbackToYearlessLookup = true, LibraryPath = string.Empty });

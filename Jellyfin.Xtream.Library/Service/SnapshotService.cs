@@ -156,6 +156,14 @@ public class SnapshotService : IDisposable
             }
         }
 
+        // Skipping unmatched movies drops streams an incremental run would otherwise keep in its
+        // snapshot. Only appended when enabled so upgrading with the default (false) forces no
+        // full sync, while toggling the option in either direction invalidates the snapshot.
+        if (provider.SkipUnmatchedMovies)
+        {
+            data = string.Join("|", data, "skip-unmatched-movies-v1");
+        }
+
         return ComputeMd5(data);
     }
 

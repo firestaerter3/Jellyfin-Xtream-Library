@@ -53,6 +53,7 @@ function fixture() {
         EnableDispatcharrMode: true,
         DispatcharrBaseUrl: 'http://dispatcharr' + n + '.example:9191',
         GroupMoviesByTmdbId: true,
+        SkipUnmatchedMovies: true,
         VersionLanguageRules: '^DE\\b=DE' + n,
         VersionLanguageDefault: 'EN' + n,
         OneStreamPerVersionLabel: n % 2 === 0,

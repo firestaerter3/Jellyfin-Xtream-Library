@@ -343,6 +343,12 @@ public class ProviderConfig
     public int SyncParallelism { get; set; } = 10;
 
     /// <summary>
+    /// Gets or sets a value indicating whether movies without a TMDB match (provider ID, lookup, or override)
+    /// are skipped during sync instead of creating unmatched STRM entries.
+    /// </summary>
+    public bool SkipUnmatchedMovies { get; set; }
+
+    /// <summary>
     /// Gets or sets the number of categories to process per batch during sync.
     /// Set to 0 to disable batching.
     /// </summary>
