@@ -31,8 +31,9 @@ public interface IMetadataLookupService
     /// <param name="releaseDateYear">The year of the provider's release date, tried when the year-free fallback is on.</param>
     /// <param name="originalTitle">The provider's original title, tried when the year-free fallback is on.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
+    /// <param name="fallbackToYearlessLookup">Per-provider override for yearless fallback lookup; falls back to global configuration when null.</param>
     /// <returns>The TMDb ID if found, null otherwise.</returns>
-    Task<int?> LookupMovieTmdbIdAsync(string title, int? year, int? releaseDateYear, string? originalTitle, CancellationToken cancellationToken);
+    Task<int?> LookupMovieTmdbIdAsync(string title, int? year, int? releaseDateYear, string? originalTitle, CancellationToken cancellationToken, bool? fallbackToYearlessLookup = null);
 
     /// <summary>
     /// Looks up a TVDb ID for a series.
@@ -40,8 +41,9 @@ public interface IMetadataLookupService
     /// <param name="title">The series title.</param>
     /// <param name="year">The premiere year.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
+    /// <param name="fallbackToYearlessLookup">Per-provider override for yearless fallback lookup; falls back to global configuration when null.</param>
     /// <returns>The TVDb ID if found, null otherwise.</returns>
-    Task<int?> LookupSeriesTvdbIdAsync(string title, int? year, CancellationToken cancellationToken);
+    Task<int?> LookupSeriesTvdbIdAsync(string title, int? year, CancellationToken cancellationToken, bool? fallbackToYearlessLookup = null);
 
     /// <summary>
     /// Initializes the service and loads the cache.

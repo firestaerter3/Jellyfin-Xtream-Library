@@ -98,7 +98,7 @@ public sealed class MetadataLookupService : IMetadataLookupService, IDisposable
     }
 
     /// <inheritdoc />
-    public async Task<int?> LookupMovieTmdbIdAsync(string title, int? year, int? releaseDateYear, string? originalTitle, CancellationToken cancellationToken)
+    public async Task<int?> LookupMovieTmdbIdAsync(string title, int? year, int? releaseDateYear, string? originalTitle, CancellationToken cancellationToken, bool? fallbackToYearlessLookup = null)
     {
         var config = Plugin.Instance.Configuration;
         if (!config.EnableMetadataLookup)
@@ -108,7 +108,8 @@ public sealed class MetadataLookupService : IMetadataLookupService, IDisposable
 
         await InitializeAsync().ConfigureAwait(false);
 
-        var attempts = GetMovieLookupAttempts(title, year, releaseDateYear, originalTitle, config.FallbackToYearlessLookup);
+        bool fallbackEnabled = fallbackToYearlessLookup ?? config.FallbackToYearlessLookup;
+        var attempts = GetMovieLookupAttempts(title, year, releaseDateYear, originalTitle, fallbackEnabled);
         try
         {
             for (int i = 0; i < attempts.Count; i++)
@@ -286,7 +287,7 @@ public sealed class MetadataLookupService : IMetadataLookupService, IDisposable
     }
 
     /// <inheritdoc />
-    public async Task<int?> LookupSeriesTvdbIdAsync(string title, int? year, CancellationToken cancellationToken)
+    public async Task<int?> LookupSeriesTvdbIdAsync(string title, int? year, CancellationToken cancellationToken, bool? fallbackToYearlessLookup = null)
     {
         var config = Plugin.Instance.Configuration;
         if (!config.EnableMetadataLookup)
@@ -299,8 +300,9 @@ public sealed class MetadataLookupService : IMetadataLookupService, IDisposable
         // Same shape as the movie lookup, and for the same reason: each attempt has its own cache
         // entry, so a miss cached for the year-qualified search does not hide a match the
         // year-free retry found on an earlier run.
+        bool fallbackEnabled = fallbackToYearlessLookup ?? config.FallbackToYearlessLookup;
         var attempts = new List<int?> { year };
-        if (year.HasValue && config.FallbackToYearlessLookup)
+        if (year.HasValue && fallbackEnabled)
         {
             attempts.Add(null);
         }
