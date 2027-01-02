@@ -156,6 +156,13 @@ public class SnapshotService : IDisposable
             }
         }
 
+        // Only appended when enabled so upgrading with the default (false) forces no full sync,
+        // while providers using FallbackToYearlessLookup re-evaluate previously unmatched items.
+        if (provider.FallbackToYearlessLookup)
+        {
+            data = string.Join("|", data, "fallback-yearless-lookup-v1");
+        }
+
         return ComputeMd5(data);
     }
 

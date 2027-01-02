@@ -340,6 +340,17 @@ public class SnapshotServiceTests : IDisposable
             SnapshotService.CalculateConfigFingerprint(b));
     }
 
+    [Fact]
+    public void CalculateConfigFingerprint_DiffersWhenFallbackToYearlessLookupChanges()
+    {
+        var a = new ProviderConfig { FallbackToYearlessLookup = false };
+        var b = new ProviderConfig { FallbackToYearlessLookup = true };
+
+        Assert.NotEqual(
+            SnapshotService.CalculateConfigFingerprint(a),
+            SnapshotService.CalculateConfigFingerprint(b));
+    }
+
     private static ContentSnapshot CreateTestSnapshot()
     {
         var snapshot = new ContentSnapshot

@@ -2197,14 +2197,14 @@ public partial class StrmSyncService
                             // title in another language. Either adds searches, so allow more time.
                             int? releaseDateYear = ExtractYearFromReleaseDate(vodInfo?.Info?.ReleaseDate);
                             string? originalTitle = CleanOriginalTitleForSearch(vodInfo?.Info?.OriginalName);
-                            bool hasLookupHints = Plugin.Instance.Configuration.FallbackToYearlessLookup &&
+                            bool hasLookupHints = provider.FallbackToYearlessLookup &&
                                                   (releaseDateYear.HasValue || originalTitle != null);
 
                             using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
                             timeoutCts.CancelAfter(TimeSpan.FromSeconds(hasLookupHints ? 15 : 5));
                             try
                             {
-                                autoLookupTmdbId = await _metadataLookup.LookupMovieTmdbIdAsync(movieName, year, releaseDateYear, originalTitle, timeoutCts.Token).ConfigureAwait(false);
+                                autoLookupTmdbId = await _metadataLookup.LookupMovieTmdbIdAsync(movieName, year, releaseDateYear, originalTitle, timeoutCts.Token, provider.FallbackToYearlessLookup).ConfigureAwait(false);
                                 if (!autoLookupTmdbId.HasValue)
                                 {
                                     Interlocked.Increment(ref unmatchedCount);
@@ -3534,7 +3534,7 @@ public partial class StrmSyncService
                         timeoutCts.CancelAfter(TimeSpan.FromSeconds(5));
                         try
                         {
-                            autoLookupTvdbId = await _metadataLookup.LookupSeriesTvdbIdAsync(seriesName, year, timeoutCts.Token).ConfigureAwait(false);
+                            autoLookupTvdbId = await _metadataLookup.LookupSeriesTvdbIdAsync(seriesName, year, timeoutCts.Token, provider.FallbackToYearlessLookup).ConfigureAwait(false);
                             if (!autoLookupTvdbId.HasValue)
                             {
                                 Interlocked.Increment(ref unmatchedCount);

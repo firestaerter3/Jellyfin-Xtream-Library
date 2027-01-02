@@ -762,7 +762,7 @@ public class StrmNameCollisionTests : IDisposable
     public async Task FullSync_KeepsAGuestInItsGroupFolder_WhenTheProviderAnswersWithoutAnId()
     {
         _metadataLookup = true;
-        _lookup.Setup(l => l.LookupMovieTmdbIdAsync(It.IsAny<string>(), It.IsAny<int?>(), It.IsAny<int?>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+        _lookup.Setup(l => l.LookupMovieTmdbIdAsync(It.IsAny<string>(), It.IsAny<int?>(), It.IsAny<int?>(), It.IsAny<string?>(), It.IsAny<CancellationToken>(), It.IsAny<bool?>()))
             .ReturnsAsync(98);
         VodInfoWithTmdbId(100, "98");
         VodInfoWithTmdbId(200, "98");
@@ -1189,7 +1189,7 @@ public class StrmNameCollisionTests : IDisposable
     public async Task OneStreamPerLabel_ADroppedGuest_StaysInItsGroup_WhenALaterFullSyncGetsNoIdFromTheProvider()
     {
         _metadataLookup = true;
-        _lookup.Setup(l => l.LookupMovieTmdbIdAsync(It.IsAny<string>(), It.IsAny<int?>(), It.IsAny<int?>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+        _lookup.Setup(l => l.LookupMovieTmdbIdAsync(It.IsAny<string>(), It.IsAny<int?>(), It.IsAny<int?>(), It.IsAny<string?>(), It.IsAny<CancellationToken>(), It.IsAny<bool?>()))
             .ReturnsAsync(98);
         foreach (var id in new[] { 100, 200, 300 })
         {
@@ -3043,7 +3043,7 @@ public class StrmNameCollisionTests : IDisposable
 
         await RunMovieSyncAsync(new StreamInfo { StreamId = 501, Name = "13 Geister (2025)", ContainerExtension = "mp4" }).ConfigureAwait(true);
 
-        _lookup.Verify(l => l.LookupMovieTmdbIdAsync("13 Geister", 2025, 2001, "Thirteen Ghosts", It.IsAny<CancellationToken>()), Times.Once());
+        _lookup.Verify(l => l.LookupMovieTmdbIdAsync("13 Geister", 2025, 2001, "Thirteen Ghosts", It.IsAny<CancellationToken>(), It.IsAny<bool?>()), Times.Once());
     }
 
     // A movie that failed to match before is on disk without an id. A match found now must not
@@ -3243,7 +3243,7 @@ public class StrmNameCollisionTests : IDisposable
     private void TitleSearchFinds(int tmdbId)
     {
         _metadataLookup = true;
-        _lookup.Setup(l => l.LookupMovieTmdbIdAsync(It.IsAny<string>(), It.IsAny<int?>(), It.IsAny<int?>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+        _lookup.Setup(l => l.LookupMovieTmdbIdAsync(It.IsAny<string>(), It.IsAny<int?>(), It.IsAny<int?>(), It.IsAny<string?>(), It.IsAny<CancellationToken>(), It.IsAny<bool?>()))
             .ReturnsAsync(tmdbId);
     }
 

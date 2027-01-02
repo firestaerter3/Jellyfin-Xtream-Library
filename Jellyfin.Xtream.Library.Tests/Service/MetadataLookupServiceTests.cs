@@ -804,4 +804,62 @@ public class MetadataLookupServiceTests
 
         result.Should().Be(2);
     }
+
+    [Fact]
+    public async Task LookupMovieTmdbIdAsync_ProviderFallbackOverridesDisabledGlobalSetting()
+    {
+        InitPlugin(new PluginConfiguration
+        {
+            EnableMetadataLookup = true,
+            FallbackToYearlessLookup = false,
+            LibraryPath = string.Empty,
+        });
+
+        var mockProvider = new Mock<IProviderManager>();
+        mockProvider
+            .SetupSequence(pm => pm.GetRemoteSearchResults<Movie, MovieInfo>(
+                It.IsAny<RemoteSearchQuery<MovieInfo>>(),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(Array.Empty<RemoteSearchResult>())
+            .ReturnsAsync(new[] { Result("Štúr", 2026, "Tmdb", "1588316") });
+
+        var svc = new MetadataLookupService(mockProvider.Object, new MetadataCache(NullLogger<MetadataCache>.Instance), NullLogger<MetadataLookupService>.Instance);
+
+        var result = await svc.LookupMovieTmdbIdAsync("Štúr", 2024, null, null, CancellationToken.None, fallbackToYearlessLookup: true);
+
+        result.Should().Be(1588316);
+        mockProvider.Verify(
+            pm => pm.GetRemoteSearchResults<Movie, MovieInfo>(
+                It.IsAny<RemoteSearchQuery<MovieInfo>>(), It.IsAny<CancellationToken>()),
+            Times.Exactly(2));
+    }
+
+    [Fact]
+    public async Task LookupSeriesTvdbIdAsync_ProviderFallbackOverridesDisabledGlobalSetting()
+    {
+        InitPlugin(new PluginConfiguration
+        {
+            EnableMetadataLookup = true,
+            FallbackToYearlessLookup = false,
+            LibraryPath = string.Empty,
+        });
+
+        var mockProvider = new Mock<IProviderManager>();
+        mockProvider
+            .SetupSequence(pm => pm.GetRemoteSearchResults<Series, SeriesInfo>(
+                It.IsAny<RemoteSearchQuery<SeriesInfo>>(),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(Array.Empty<RemoteSearchResult>())
+            .ReturnsAsync(new[] { Result("Foo", 2018, "Tvdb", "12345") });
+
+        var svc = new MetadataLookupService(mockProvider.Object, new MetadataCache(NullLogger<MetadataCache>.Instance), NullLogger<MetadataLookupService>.Instance);
+
+        var result = await svc.LookupSeriesTvdbIdAsync("Foo", 2019, CancellationToken.None, fallbackToYearlessLookup: true);
+
+        result.Should().Be(12345);
+        mockProvider.Verify(
+            pm => pm.GetRemoteSearchResults<Series, SeriesInfo>(
+                It.IsAny<RemoteSearchQuery<SeriesInfo>>(), It.IsAny<CancellationToken>()),
+            Times.Exactly(2));
+    }
 }

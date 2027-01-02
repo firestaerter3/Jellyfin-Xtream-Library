@@ -81,7 +81,7 @@ public class SeriesFolderIdChangeTests : IDisposable
                 Episodes = new Dictionary<int, ICollection<Episode>> { [1] = _episodes.ToList() },
             });
 
-        _lookup.Setup(l => l.LookupSeriesTvdbIdAsync(It.IsAny<string>(), It.IsAny<int?>(), It.IsAny<CancellationToken>()))
+        _lookup.Setup(l => l.LookupSeriesTvdbIdAsync(It.IsAny<string>(), It.IsAny<int?>(), It.IsAny<CancellationToken>(), It.IsAny<bool?>()))
             .ReturnsAsync(() => _lookupTvdbId);
     }
 
