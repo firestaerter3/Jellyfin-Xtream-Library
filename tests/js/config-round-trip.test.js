@@ -109,6 +109,7 @@ function fixture() {
         CatchupDays: 12,
         EmitCredentialedCatchupSource: true,
         ShowCatchupInJellyfin: true,
+        UseSortableCatchupDayNames: true,
         CatchupBlockMinutes: 0,
         CatchupTimeShiftMinutes: -60,
         EnableLibraryBadge: true,
@@ -247,7 +248,7 @@ test('every combination of native tuner and published playlists survives a save'
 test('Live TV and catch-up settings survive a save while their switch is off', async () => {
     const stored = Object.assign(fixture(), { EnableLiveTv: false, EnableCatchup: false });
     const { saved } = await roundTrip(stored);
-    for (const key of ['EnableNativeTuner', 'PublishLiveTvPlaylists', 'CatchupDays', 'ShowCatchupInJellyfin',
+    for (const key of ['EnableNativeTuner', 'PublishLiveTvPlaylists', 'CatchupDays', 'ShowCatchupInJellyfin', 'UseSortableCatchupDayNames',
         'EmitCredentialedCatchupSource', 'CatchupBlockMinutes', 'CatchupTimeShiftMinutes', 'LiveChannelMode']) {
         assert.deepStrictEqual(saved[key], stored[key], key + ' changed while its section was switched off');
     }
