@@ -48,6 +48,7 @@ public sealed class CatchupEpgCache
 
     private readonly IXtreamClient _client;
     private readonly ILogger<CatchupEpgCache> _logger;
+    private readonly Func<DateTime> _utcNow;
     private readonly ConcurrentDictionary<string, CacheEntry> _programmes = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<int, (ProviderClock Clock, DateTime FetchedUtc)> _clocks = new();
 
@@ -57,9 +58,15 @@ public sealed class CatchupEpgCache
     /// <param name="client">The Xtream client.</param>
     /// <param name="logger">Logger.</param>
     public CatchupEpgCache(IXtreamClient client, ILogger<CatchupEpgCache> logger)
+        : this(client, logger, () => DateTime.UtcNow)
+    {
+    }
+
+    internal CatchupEpgCache(IXtreamClient client, ILogger<CatchupEpgCache> logger, Func<DateTime> utcNow)
     {
         _client = client;
         _logger = logger;
+        _utcNow = utcNow;
     }
 
     /// <summary>
@@ -112,8 +119,8 @@ public sealed class CatchupEpgCache
     {
         var key = CacheKey(providerIndex, streamId);
 
-        if (_programmes.TryGetValue(key, out var cached)
-            && !IsExpired(cached.FetchedUtc, DateTime.UtcNow, ttlMinutes))
+        var hasCached = _programmes.TryGetValue(key, out var cached);
+        if (hasCached && !IsExpired(cached.FetchedUtc, _utcNow(), ttlMinutes))
         {
             return cached.Programmes;
         }
@@ -131,6 +138,17 @@ public sealed class CatchupEpgCache
         }
         catch (Exception ex)
         {
+            if (hasCached && cached.Programmes.Count > 0)
+            {
+                _logger.LogWarning(
+                    ex,
+                    "Could not refresh catch-up guide for provider {Provider} channel {StreamId}; keeping {Count} previously cached programmes",
+                    providerIndex,
+                    streamId,
+                    cached.Programmes.Count);
+                return cached.Programmes;
+            }
+
             // Information, not Debug: an empty catch-up folder with nothing in the log is the
             // report that cannot be answered.
             _logger.LogInformation(
@@ -142,7 +160,7 @@ public sealed class CatchupEpgCache
         }
 
         Evict();
-        _programmes[key] = new CacheEntry(programmes, DateTime.UtcNow);
+        _programmes[key] = new CacheEntry(programmes, _utcNow());
         return programmes;
     }
 
@@ -160,8 +178,8 @@ public sealed class CatchupEpgCache
         int manualShiftMinutes,
         CancellationToken cancellationToken)
     {
-        if (_clocks.TryGetValue(providerIndex, out var held)
-            && DateTime.UtcNow - held.FetchedUtc < ClockTtl)
+        var hasHeld = _clocks.TryGetValue(providerIndex, out var held);
+        if (hasHeld && _utcNow() - held.FetchedUtc < ClockTtl)
         {
             return held.Clock;
         }
@@ -184,6 +202,16 @@ public sealed class CatchupEpgCache
         }
         catch (Exception ex)
         {
+            if (hasHeld)
+            {
+                _logger.LogWarning(
+                    ex,
+                    "Could not refresh the clock of provider {Provider}; keeping previously measured UTC{Offset}",
+                    providerIndex,
+                    held.Clock.Offset);
+                return held.Clock;
+            }
+
             _logger.LogWarning(ex, "Could not read the clock of provider {Provider}; assuming UTC for catch-up", providerIndex);
             clock = CatchupClock.Resolve(default, null, null, atUtc, manualShiftMinutes);
         }
@@ -197,7 +225,7 @@ public sealed class CatchupEpgCache
             clock.Source,
             manualShiftMinutes);
 
-        _clocks[providerIndex] = (clock, DateTime.UtcNow);
+        _clocks[providerIndex] = (clock, _utcNow());
         return clock;
     }
 
