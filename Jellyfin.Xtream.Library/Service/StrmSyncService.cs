@@ -1349,7 +1349,7 @@ public partial class StrmSyncService
         // Grouping keys on the id the provider returns in get_vod_info, so that call has to happen
         // even when the name-based metadata lookup is off. Without this, turning grouping on with
         // lookup off would silently do nothing.
-        bool needProviderTmdbId = globalConfig.EnableMetadataLookup || groupByTmdb;
+        bool needProviderTmdbId = globalConfig.EnableMetadataLookup || groupByTmdb || provider.SkipUnmatchedMovies;
         // Keyed by TMDB id, holding the stream that named the folder. Ownership is tracked by
         // stream id rather than by comparing names: two streams can share a title and a year, and
         // comparing names would then make neither of them a guest, so both would claim the same
@@ -1794,7 +1794,8 @@ public partial class StrmSyncService
                             .DefaultIfEmpty(string.Empty))
                         {
                             if (existingMovieFolders.TryGetValue(targetFolder, out var fc) &&
-                                fc.ContainsKey(baseName))
+                                fc.TryGetValue(baseName, out var existingName) &&
+                                (!provider.SkipUnmatchedMovies || FolderIdentity.TryParseTmdbId(existingName, out _)))
                             {
                                 return false;
                             }
@@ -2079,8 +2080,16 @@ public partial class StrmSyncService
 
                         // The folder stays exactly where it is: a sync never moves anything. What
                         // this does is confirm the provider's id so the regroup action can later
-                        // merge this folder on the user's say-so (GitHub #88).
-                        if (groupByTmdb && !tmdbOverrides.ContainsKey(baseName))
+                        // merge this folder on the user's say-so (GitHub #88), or verify an
+                        // untagged folder really has no match when SkipUnmatchedMovies is enabled.
+                        bool existingFolderHasTmdbTag = FolderIdentity.TryParseTmdbId(existingFolderName, out _);
+                        bool hasExistingOverride = tmdbOverrides.ContainsKey(baseName);
+                        bool needExistingProviderId = (groupByTmdb || (provider.SkipUnmatchedMovies && !existingFolderHasTmdbTag))
+                            && !hasExistingOverride;
+                        bool existingProviderFailed = false;
+                        bool existingLookupFailed = false;
+
+                        if (needExistingProviderId)
                         {
                             if (!vodInfoCache.TryGetValue(stream.StreamId, out vodInfo))
                             {
@@ -2098,6 +2107,7 @@ public partial class StrmSyncService
                                 }
                             }
 
+                            existingProviderFailed = vodInfo == null;
                             if (!string.IsNullOrEmpty(vodInfo?.Info?.TmdbId)
                                 && int.TryParse(vodInfo.Info.TmdbId, out int existingTmdbId)
                                 && IsUsableMetadataId(existingTmdbId))
@@ -2106,22 +2116,54 @@ public partial class StrmSyncService
                             }
                         }
 
-                        // Two grouped streams can share a title, which means both find the same
-                        // folder here and neither would count as a guest, so both would build the
-                        // plain file name and one would be refused as a collision. Membership is
-                        // restored from the recorded owner so the guest keeps its own file name on
-                        // every later run (codex review).
-                        if (ShouldSkipUnmatchedMovie(
-                            provider.SkipUnmatchedMovies,
-                            tmdbOverrides.ContainsKey(baseName),
-                            providerTmdbId,
-                            autoLookupTmdbId: null,
-                            existingFolderName))
+                        if (provider.SkipUnmatchedMovies
+                            && !existingFolderHasTmdbTag
+                            && !hasExistingOverride
+                            && !providerTmdbId.HasValue
+                            && enableMetadataLookup)
+                        {
+                            int? releaseDateYear = ExtractYearFromReleaseDate(vodInfo?.Info?.ReleaseDate);
+                            string? originalTitle = CleanOriginalTitleForSearch(vodInfo?.Info?.OriginalName);
+                            bool hasLookupHints = Plugin.Instance.Configuration.FallbackToYearlessLookup &&
+                                                  (releaseDateYear.HasValue || originalTitle != null);
+
+                            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                            timeoutCts.CancelAfter(TimeSpan.FromSeconds(hasLookupHints ? 15 : 5));
+                            try
+                            {
+                                autoLookupTmdbId = await _metadataLookup.LookupMovieTmdbIdAsync(movieName, year, releaseDateYear, originalTitle, timeoutCts.Token).ConfigureAwait(false);
+                            }
+                            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+                            {
+                                existingLookupFailed = true;
+                                _logger.LogWarning("Metadata lookup timed out for existing movie: {MovieName}", movieName);
+                            }
+                            catch (Exception ex) when (ex is not OperationCanceledException)
+                            {
+                                existingLookupFailed = true;
+                                _logger.LogWarning(ex, "Metadata lookup failed for existing movie: {MovieName}", movieName);
+                            }
+                        }
+
+                        if (!existingProviderFailed
+                            && !existingLookupFailed
+                            && ShouldSkipUnmatchedMovie(
+                                provider.SkipUnmatchedMovies,
+                                hasExistingOverride,
+                                providerTmdbId,
+                                autoLookupTmdbId,
+                                existingFolderName))
                         {
                             _logger.LogDebug("Skipping existing unmatched movie (SkipUnmatchedMovies=true): {MovieName}", baseName);
                             Interlocked.Increment(ref moviesSkipped);
                             return;
                         }
+
+                        // Two grouped streams can share a title, which means both find the same
+                        // folder here and neither would count as a guest, so both would build the
+                        // plain file name and one would be refused as a collision. Membership is
+                        // restored from the recorded owner so the guest keeps its own file name on
+                        // every later run (codex review).
 
                         if (groupByTmdb)
                         {
@@ -2202,6 +2244,7 @@ public partial class StrmSyncService
                         bool providerDidNotAnswer = needProviderTmdbId && !tmdbOverrides.ContainsKey(baseName) && vodInfo == null;
 
                         // Only do metadata lookup if provider doesn't have TMDB ID
+                        bool lookupFailed = false;
                         if (!providerTmdbId.HasValue && enableMetadataLookup && !tmdbOverrides.ContainsKey(baseName))
                         {
                             // Used only when the year-free fallback is on: the provider's release
@@ -2225,20 +2268,44 @@ public partial class StrmSyncService
                             }
                             catch (OperationCanceledException) when (!ct.IsCancellationRequested)
                             {
+                                lookupFailed = true;
                                 _logger.LogWarning("Metadata lookup timed out for movie: {MovieName}", movieName);
+                                Interlocked.Increment(ref unmatchedCount);
+                                unmatchedMovies.Add(baseName);
+                            }
+                            catch (Exception ex) when (ex is not OperationCanceledException)
+                            {
+                                lookupFailed = true;
+                                _logger.LogWarning(ex, "Metadata lookup failed for movie: {MovieName}", movieName);
                                 Interlocked.Increment(ref unmatchedCount);
                                 unmatchedMovies.Add(baseName);
                             }
                         }
 
-                        if (enableMetadataLookup
-                            && ShouldSkipUnmatchedMovie(
-                                provider.SkipUnmatchedMovies,
-                                tmdbOverrides.ContainsKey(baseName),
-                                providerTmdbId,
-                                autoLookupTmdbId,
-                                existingFolderName: null))
+                        if (ShouldSkipUnmatchedMovie(
+                            provider.SkipUnmatchedMovies,
+                            tmdbOverrides.ContainsKey(baseName),
+                            providerTmdbId,
+                            autoLookupTmdbId,
+                            existingFolderName: null))
                         {
+                            if (lookupFailed || providerDidNotAnswer)
+                            {
+                                _logger.LogWarning("Deferring unmatched movie skip due to lookup/provider failure: {MovieName}", baseName);
+                                Interlocked.Increment(ref errors);
+                                Interlocked.Increment(ref moviesSkipped);
+                                failedItems.Add(new FailedItem
+                                {
+                                    ItemType = "Movie",
+                                    ItemId = stream.StreamId,
+                                    Name = stream.Name,
+                                    ErrorMessage = providerDidNotAnswer
+                                        ? "Provider movie info request failed while verifying TMDB match"
+                                        : "TMDB metadata lookup failed or timed out",
+                                });
+                                return;
+                            }
+
                             _logger.LogDebug("Skipping unmatched movie (SkipUnmatchedMovies=true): {MovieName}", baseName);
                             Interlocked.Increment(ref moviesSkipped);
                             return;
@@ -4912,12 +4979,16 @@ public partial class StrmSyncService
 
         // The owner of the TMDB group this stream was a guest of, from the last sync. Its
         // alternative waits on that owner's primary, not on a name built from its own label.
-        int? recordedGroupOwner = groupingHint != null
-            && groupingHint.Movies.TryGetValue(streamId, out var record)
-            && record.GroupOwnerStreamId is int groupOwner
+        MovieSnapshot? recordedMovie = null;
+        bool hasRecordedMovie = groupingHint != null
+            && groupingHint.Movies.TryGetValue(streamId, out recordedMovie);
+        int? recordedGroupOwner = hasRecordedMovie
+            && recordedMovie!.GroupOwnerStreamId is int groupOwner
             && groupOwner != streamId
                 ? groupOwner
                 : null;
+        bool hasOverride = tmdbOverrides?.ContainsKey(baseName) == true;
+        int? recordedTmdbId = hasRecordedMovie ? recordedMovie!.TmdbId : null;
 
         var targetFolders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var categoryId in categoryIds)
@@ -4945,12 +5016,13 @@ public partial class StrmSyncService
             if (existingMovieFolders.TryGetValue(targetFolder, out var folderCache) &&
                 folderCache.TryGetValue(baseName, out var existingFolderName))
             {
-                if (!ShouldSkipUnmatchedMovie(
-                    provider.SkipUnmatchedMovies,
-                    tmdbOverrides?.ContainsKey(baseName) == true,
-                    providerTmdbId: null,
-                    autoLookupTmdbId: null,
-                    existingFolderName))
+                if (recordedGroupOwner.HasValue
+                    || !ShouldSkipUnmatchedMovie(
+                        provider.SkipUnmatchedMovies,
+                        hasOverride,
+                        providerTmdbId: recordedTmdbId,
+                        autoLookupTmdbId: null,
+                        existingFolderName))
                 {
                     if (ownFilesOnly)
                     {
@@ -4968,9 +5040,15 @@ public partial class StrmSyncService
             // provider still lists. The snapshot remembers where the file went (GitHub #88). Only
             // the stream's own files are protected: marking the whole shared folder would also keep a
             // departed owner's file alive forever (codex review).
-            if (groupingHint != null
-                && groupingHint.Movies.TryGetValue(streamId, out var recordedMovie)
-                && !string.IsNullOrEmpty(recordedMovie.FolderName))
+            if (hasRecordedMovie
+                && !string.IsNullOrEmpty(recordedMovie!.FolderName)
+                && (recordedGroupOwner.HasValue
+                    || !ShouldSkipUnmatchedMovie(
+                        provider.SkipUnmatchedMovies,
+                        hasOverride,
+                        providerTmdbId: recordedTmdbId,
+                        autoLookupTmdbId: null,
+                        recordedMovie.FolderName)))
             {
                 string recordedFolder = Path.Combine(movieBasePath, recordedMovie.FolderName);
                 ProtectOwnStrmIn(recordedFolder, streamId, syncedFiles, roleLedger, owners, keepUnattributed: false, recordedGroupOwner);

@@ -180,9 +180,9 @@ public sealed class MetadataLookupService : IMetadataLookupService, IDisposable
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            // A timeout or a cancelled sync propagates, so the caller can tell it from a miss.
+            // Propagate search failures so callers can tell a transient error from a completed miss.
             _logger.LogWarning(ex, "Failed to lookup TMDb ID for movie: {Title} ({Year})", title, year);
-            return null;
+            throw;
         }
     }
 
